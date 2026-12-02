@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- `transcode/3` returns `{:error, %Exmpeg.Error{reason: :unsupported}}`
+  when the video frames change size or pixel format mid-stream, such as
+  with `video_filter: "scale=w='if(lt(n,5),iw,iw/2)':h=-2:eval=frame"`.
+  Before, a source build against FFmpeg 9.0.2 or older handed the
+  smaller frame to an encoder that reads frames at the size it opened
+  with. FFmpeg 9.0.3 rejects such a frame too, so the precompiled NIFs
+  of 0.8.0 return an `:encode_error` instead.
+
 ## 0.8.0 - 2026-12-02
 
 ### Security
