@@ -10,7 +10,7 @@ call returns plain Elixir structs and maps.
 ```elixir
 def deps do
   [
-    {:exmpeg, "~> 0.7"}
+    {:exmpeg, "~> 0.8"}
   ]
 end
 ```
