@@ -12,6 +12,9 @@ env:
   ELIXIR_VERSION: "1.20.5"
   OTP_VERSION: "29.1.3"
   RUST_TOOLCHAIN: "1.99.1"
+  # Keep both in step with release.yml.
+  FFMPEG_VERSION: "9.0.3"
+  FFMPEG_SHA256: "ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da"
   EXMPEG_BUILD: "1"
 
 jobs:
@@ -36,6 +39,8 @@ jobs:
           otp-version: ${{ env.OTP_VERSION }}
           rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
           rust-components: "rustfmt, clippy"
+          ffmpeg-version: ${{ env.FFMPEG_VERSION }}
+          ffmpeg-sha256: ${{ env.FFMPEG_SHA256 }}
 
       - name: Install zizmor
         shell: bash

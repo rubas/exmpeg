@@ -13,6 +13,9 @@
   `{:error, %Exmpeg.Error{reason: :invalid_request}}` before FFmpeg
   creates any filter, and `details` names the filter and the option. The
   README section "Untrusted input" lists what the check covers.
+- The precompiled NIFs bundle FFmpeg 9.0.3 (was 9.0.2), a point release
+  with overflow and bounds fixes in decoders, demuxers, and filters. The
+  release build checks the FFmpeg source against a pinned SHA-256.
 
 ## 0.7.0 - 2026-11-12
 
