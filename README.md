@@ -173,14 +173,14 @@ the filter and the option. The check runs in the precompiled NIF and in a
 source build. A source build against an FFmpeg newer than 9.0 can have a
 filter that the check does not know.
 
-The filter string still decides how much work a call does. It can scale
-frames far past the 16384-pixel limit of `:width` and `:height`, repeat
-frames without end (`loop`), and hold every frame in memory (`reverse`).
-exmpeg does not limit that memory. It rejects `realtime` and `cue`, which
-can sleep inside FFmpeg for any length of time. Run the call in a process
-that you stop after a timeout, such as a `Task`, and the work stops at the
-next frame, as described in
-[Errors and cancellation](#errors-and-cancellation).
+The filter string still decides how much work a call does, and exmpeg
+limits none of it. A filter can scale frames far past the 16384-pixel limit
+of `:width` and `:height`, repeat frames without end (`loop`), hold every
+frame in memory (`reverse`), sleep (`realtime`), or loop inside an
+expression (`geq=lum='while(1,1)'`). A cancel stops the work only between
+frames, as described in [Errors and cancellation](#errors-and-cancellation).
+So a filter that never finishes a frame holds a dirty scheduler thread
+until the BEAM exits.
 
 ## Safety
 

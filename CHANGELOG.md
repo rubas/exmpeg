@@ -11,10 +11,8 @@
   in a source build against a distro FFmpeg, load a plugin library from a
   path (`frei0r`, `ladspa`). Now the call returns
   `{:error, %Exmpeg.Error{reason: :invalid_request}}` before FFmpeg
-  creates any filter, and `details` names the filter and the option. It
-  also rejects `realtime` and `cue`, which can sleep inside FFmpeg where a
-  cancel cannot stop them. The README section "Untrusted input" lists what
-  the check covers.
+  creates any filter, and `details` names the filter and the option. The
+  README section "Untrusted input" lists what the check covers.
 - A `:video_filter` that FFmpeg cannot link to the video source, such as
   `[in]anull,anullsink;nullsrc`, returns
   `{:error, %Exmpeg.Error{reason: :invalid_request}}`. Before, the NIF
