@@ -668,6 +668,20 @@ defmodule Exmpeg.IntegrationTest do
     refute File.exists?(out)
   end
 
+  test "transcode returns an error for a :video_filter whose input takes audio", %{clip: clip} do
+    out = Path.join(System.tmp_dir!(), "exmpeg_xc_link_#{System.unique_integer([:positive])}.mkv")
+    on_exit(fn -> File.rm(out) end)
+
+    # FFmpeg fails the link from the video source to `anull` after it
+    # parsed the graph, and frees part of the caller's filter lists on
+    # that path.
+    assert {:error, %Exmpeg.Error{reason: :invalid_request}} =
+             Exmpeg.transcode(clip, out,
+               video_codec: "mpeg4",
+               video_filter: "[in]anull,anullsink;nullsrc"
+             )
+  end
+
   test "transcode :video_filter ignores an overridden :fps for pts timing", %{clip: clip} do
     # `:video_filter` overrides `:fps`, so the ignored `:fps` must not
     # change the timing. A high `:fps` once stamped frames too close

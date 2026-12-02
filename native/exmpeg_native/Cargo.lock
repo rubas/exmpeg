@@ -324,7 +324,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rsmpeg"
 version = "0.18.0+ffmpeg.8.0"
-source = "git+https://github.com/rubas/rsmpeg?rev=5055c6d5c1530a617473f416e2773ef65f32af3c#5055c6d5c1530a617473f416e2773ef65f32af3c"
+source = "git+https://github.com/rubas/rsmpeg?rev=6828d13e0b8e44af78d6693a13aec8b03d8408ca#6828d13e0b8e44af78d6693a13aec8b03d8408ca"
 dependencies = [
  "bon",
  "paste",
