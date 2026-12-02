@@ -90,9 +90,10 @@ The host must supply the rest:
   (Ubuntu 24.04, Debian 13). An older host must build from source. Check
   with `ldd --version`.
 - The codec libraries that libavcodec loads: `libmp3lame`, `libopus`,
-  `libvpx` 9 or newer, and `libwebp` 7 with `libwebpmux` 3 for `.webp`
-  frames. Only Ubuntu 24.04 and Debian 13 or newer ship `libvpx` 9, so an
-  older distro must build from source.
+  `libvpx.so.9`, and `libwebp` 7 with `libwebpmux` 3 for `.webp` frames.
+  Ubuntu 24.04 and Debian 13 ship `libvpx.so.9` in the package `libvpx9`.
+  A distro with another `libvpx` version, such as an older one or Arch with
+  `libvpx.so.12`, must build from source.
 
 ```bash
 # Debian / Ubuntu
