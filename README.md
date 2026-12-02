@@ -164,10 +164,10 @@ You can pass a user's filter string as the `:video_filter` of
 with FFmpeg's own graph parser. It rejects every filter of FFmpeg 9.0 that
 opens a file or URL, loads a plugin or a model, opens a socket, or captures
 the screen, such as `movie`, `subtitles`, `lut3d`, `frei0r`, `ladspa`, and
-`zmq`. A filter that works without a file stays usable, such as `curves`,
-`paletteuse`, and `drawtext` in a build with Fontconfig, but exmpeg rejects
-the option that names the file, such as `psfile`, `debug_kdtree`, or
-`fontfile`. The call returns
+`zmq`. For most filters with an optional file, exmpeg rejects only the
+option that names the file, such as `psfile` of `curves`, `debug_kdtree` of
+`paletteuse`, and `fontfile` of `drawtext`. Without `fontfile`, `drawtext`
+needs a build with Fontconfig. The call returns
 `{:error, %Exmpeg.Error{reason: :invalid_request}}`, and `details` names
 the filter and the option. The check runs in the precompiled NIF and in a
 source build. A source build against an FFmpeg newer than 9.0 can have a
