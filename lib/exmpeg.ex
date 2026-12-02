@@ -448,7 +448,9 @@ defmodule Exmpeg do
     or writes outside the graph, such as `movie`, or an option that names
     a file, such as the `fontfile` of `drawtext`, returns
     `{:error, %Exmpeg.Error{reason: :invalid_request}}`. The README
-    section "Untrusted input" lists what the check covers.
+    section "Untrusted input" lists what the check covers. A chain that
+    changes the frame size mid-stream, such as `scale` with `eval=frame`,
+    returns `{:error, %Exmpeg.Error{reason: :unsupported}}`.
   - `:sample_rate` - target audio sample rate in Hz.
   - `:channels` - `1` (mono) or `2` (stereo). A mono or stereo source is
     carried through when omitted; a source with more than 2 channels
