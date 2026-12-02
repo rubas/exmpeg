@@ -1,5 +1,5 @@
 %{
-  "libexmpeg_native-v0.8.0-nif-2.17-aarch64-apple-darwin.so.tar.gz" => "sha256:0b83ef513ba64d8fac13fce8393b4766bf4d569f6b45deaed37a5812d1fb7879",
-  "libexmpeg_native-v0.8.0-nif-2.17-aarch64-unknown-linux-gnu.so.tar.gz" => "sha256:209efe1c116fb78b566104baebbc6347fd0f3da8eae1910496998eefa1982008",
-  "libexmpeg_native-v0.8.0-nif-2.17-x86_64-unknown-linux-gnu.so.tar.gz" => "sha256:10aa5c40de34f5e961a65b7a4376db5b2ff930678da808db98cfdddd97cbd3e9",
+  "libexmpeg_native-v0.8.1-nif-2.17-aarch64-apple-darwin.so.tar.gz" => "sha256:f134f1c3115968b503b77af0fca719fd070dcbaab01e5a225d44b63205f01168",
+  "libexmpeg_native-v0.8.1-nif-2.17-aarch64-unknown-linux-gnu.so.tar.gz" => "sha256:4e26e42c989c075eaa936d96a74d69827943488b0879df1a075e0ec318eceb50",
+  "libexmpeg_native-v0.8.1-nif-2.17-x86_64-unknown-linux-gnu.so.tar.gz" => "sha256:bbb7504ccda2e701189bb205c921092740b00ccabcc015f9d6ef1011f4014490",
 }
