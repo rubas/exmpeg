@@ -682,6 +682,24 @@ defmodule Exmpeg.IntegrationTest do
              )
   end
 
+  test "transcode returns an error when a :video_filter changes the frame size mid-stream", %{clip: clip} do
+    out = Path.join(System.tmp_dir!(), "exmpeg_xc_resize_#{System.unique_integer([:positive])}.mkv")
+    on_exit(fn -> File.rm(out) end)
+
+    # The 160x120 clip has 20 frames, so frames 5 to 19 shrink to 80x60.
+    assert {:error,
+            %Exmpeg.Error{
+              reason: :unsupported,
+              details: %{"frame" => "80x60", "encoder" => "160x120"}
+            }} =
+             Exmpeg.transcode(clip, out,
+               video_codec: "mpeg4",
+               video_filter: "scale=w='if(lt(n,5),iw,iw/2)':h='if(lt(n,5),ih,ih/2)':eval=frame"
+             )
+
+    refute File.exists?(out)
+  end
+
   test "transcode :video_filter ignores an overridden :fps for pts timing", %{clip: clip} do
     # `:video_filter` overrides `:fps`, so the ignored `:fps` must not
     # change the timing. A high `:fps` once stamped frames too close

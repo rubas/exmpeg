@@ -110,7 +110,9 @@ the host and needs:
 
 - FFmpeg 9.x with its dev headers (`libavcodec-dev` and the others).
   `rsmpeg` finds them through `pkg-config`. Set `FFMPEG_PKG_CONFIG_PATH`
-  for an install outside the default path.
+  for an install outside the default path. Use 9.0.3 or newer for
+  untrusted input, because 9.0.0 to 9.0.2 lack its fixes for overflows
+  in decoders, demuxers, and filters.
 - Rust 1.98 or newer, and libclang for `bindgen`. Set `LIBCLANG_PATH` when
   libclang is outside the default library path.
 - Access to GitHub. The NIF uses

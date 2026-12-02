@@ -852,6 +852,21 @@ fn drain_filter_and_encode(
         }
         *last_out_pts = filtered.pts;
 
+        // A filter can change the frame size mid-stream, such as `scale`
+        // with `eval=frame`. Encoders read the frame at the size they were
+        // opened with, and FFmpeg before 9.0.3 does not reject a frame of
+        // another size.
+        if (filtered.width, filtered.height, filtered.format)
+            != (encoder.width, encoder.height, encoder.pix_fmt)
+        {
+            return Err(NativeError::new(
+                "unsupported",
+                "video frames change size or pixel format mid-stream",
+            )
+            .with_detail("frame", format!("{}x{}", filtered.width, filtered.height))
+            .with_detail("encoder", format!("{}x{}", encoder.width, encoder.height)));
+        }
+
         encoder.send_frame(Some(&filtered))?;
         write_drained_packets(encoder, output, out_idx, out_time_bases, packets_written)?;
     }
