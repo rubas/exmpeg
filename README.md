@@ -71,7 +71,7 @@ info.format.duration_s
 
 ## Runtime requirements
 
-Each precompiled tarball bundles the seven FFmpeg 9.0.2 shared libraries
+Each precompiled tarball bundles the seven FFmpeg 9.0.3 shared libraries
 (`libavformat`, `libavcodec`, `libavutil`, `libavfilter`, `libswscale`,
 `libswresample`, `libavdevice`) next to the NIF. The NIF finds them through
 `$ORIGIN` or `@loader_path`, so you need no `LD_LIBRARY_PATH`.
@@ -148,8 +148,8 @@ and the `concat` protocol can through nested opens. The limit depends on
 the input kind:
 
 - `{:memory, binary}` and a buffer from `Exmpeg.load_buffer/1` allow only
-  `crypto,data`. They reach no file and no network. Use them for uploads
-  and for any media you did not create.
+  `crypto,data`. Their open reaches no file and no network. Use them for
+  uploads and for any media you did not create.
 - A file path allows `file,crypto,data`. The network is blocked, but
   `file` must stay, because it opens the path itself and the segment files
   of a local HLS or DASH playlist. The whitelist applies to every open, so
@@ -158,6 +158,29 @@ the input kind:
 
 Single-file demuxers such as mp4 and mkv do no nested opens, so the
 whitelist does not affect them.
+
+You can pass a user's filter string as the `:video_filter` of
+`transcode/3`. Before FFmpeg creates any filter, exmpeg reads the string
+with FFmpeg's own graph parser. It rejects every filter of FFmpeg 9.0 that
+opens a file or URL, loads a plugin or a model, opens a socket, or captures
+the screen, such as `movie`, `subtitles`, `lut3d`, `frei0r`, `ladspa`, and
+`zmq`. For most filters with an optional file, exmpeg rejects only the
+option that names the file, such as `psfile` of `curves`, `debug_kdtree` of
+`paletteuse`, and `fontfile` of `drawtext`. Without `fontfile`, `drawtext`
+needs a build with Fontconfig. The call returns
+`{:error, %Exmpeg.Error{reason: :invalid_request}}`, and `details` names
+the filter and the option. The check runs in the precompiled NIF and in a
+source build. A source build against an FFmpeg newer than 9.0 can have a
+filter that the check does not know.
+
+The filter string still decides how much work a call does, and exmpeg
+limits none of it. A filter can scale frames far past the 16384-pixel limit
+of `:width` and `:height`, repeat frames without end (`loop`), hold every
+frame in memory (`reverse`), sleep (`realtime`), or loop inside an
+expression (`geq=lum='while(1,1)'`). A cancel stops the work only between
+frames, as described in [Errors and cancellation](#errors-and-cancellation).
+So a filter that never finishes a frame holds a dirty scheduler thread
+until the BEAM exits.
 
 ## Safety
 

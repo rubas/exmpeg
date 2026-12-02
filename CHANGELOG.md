@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Breaking: `transcode/3` rejects a `:video_filter` that reaches outside
+  the filter graph. Before, a filter string could draw a local file into
+  the output (`movie=/etc/passwd:f=tty`), send an HTTP request
+  (`movie=http\://host/path`), write a file (`psnr=stats_file=/path`), or,
+  in a source build against a distro FFmpeg, load a plugin library from a
+  path (`frei0r`, `ladspa`). Now the call returns
+  `{:error, %Exmpeg.Error{reason: :invalid_request}}` before FFmpeg
+  creates any filter, and `details` names the filter and the option. The
+  README section "Untrusted input" lists what the check covers.
+- A `:video_filter` that FFmpeg cannot link to the video source, such as
+  `[in]anull,anullsink;nullsrc`, returns
+  `{:error, %Exmpeg.Error{reason: :invalid_request}}`. Before, the NIF
+  freed memory twice on that error path and aborted the BEAM.
+- The precompiled NIFs bundle FFmpeg 9.0.3 (was 9.0.2), a point release
+  with overflow and bounds fixes in decoders, demuxers, and filters. The
+  release build checks the FFmpeg source against a pinned SHA-256.
+
 ## 0.7.0 - 2026-11-12
 
 ### Changed

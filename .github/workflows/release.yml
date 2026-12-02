@@ -26,7 +26,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.99.1"
-  FFMPEG_VERSION: "9.0.2"
+  FFMPEG_VERSION: "9.0.3"
+  # SHA-256 of ffmpeg-$FFMPEG_VERSION.tar.xz. Pin a new one only after its
+  # .asc verifies against the FFmpeg release key FCF986EA15E6E293A5644F10B4322F04D67658D8.
+  FFMPEG_SHA256: "ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da"
   ELIXIR_VERSION: "1.20.5"
   OTP_VERSION: "29.1.3"
 
@@ -233,6 +236,7 @@ jobs:
           TMP="$(mktemp -d)"
           cd "$TMP"
           curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o ffmpeg.tar.xz
+          echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | shasum -a 256 -c -
           tar -xf ffmpeg.tar.xz
           cd "ffmpeg-$FFMPEG_VERSION"
           # On macOS, codec headers / libs live under per-formula brew
