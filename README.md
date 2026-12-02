@@ -164,9 +164,10 @@ You can pass a user's filter string as the `:video_filter` of
 with FFmpeg's own graph parser. It rejects every filter of FFmpeg 9.0 that
 opens a file or URL, loads a plugin or a model, opens a socket, or captures
 the screen, such as `movie`, `subtitles`, `lut3d`, `frei0r`, `ladspa`, and
-`zmq`. A filter that works without a file stays usable, such as `drawtext`,
-`curves`, and `paletteuse`, but exmpeg rejects the option that names the
-file, such as `fontfile`, `psfile`, or `debug_kdtree`. The call returns
+`zmq`. A filter that works without a file stays usable, such as `curves`,
+`paletteuse`, and `drawtext` in a build with Fontconfig, but exmpeg rejects
+the option that names the file, such as `psfile`, `debug_kdtree`, or
+`fontfile`. The call returns
 `{:error, %Exmpeg.Error{reason: :invalid_request}}`, and `details` names
 the filter and the option. The check runs in the precompiled NIF and in a
 source build. A source build against an FFmpeg newer than 9.0 can have a
@@ -175,8 +176,10 @@ filter that the check does not know.
 The filter string still decides how much work a call does. It can scale
 frames far past the 16384-pixel limit of `:width` and `:height`, repeat
 frames without end (`loop`), and hold every frame in memory (`reverse`).
-exmpeg does not limit that memory. Run the call in a process that you stop
-after a timeout, such as a `Task`, and the work stops as described in
+exmpeg does not limit that memory. It rejects `realtime` and `cue`, which
+can sleep inside FFmpeg for any length of time. Run the call in a process
+that you stop after a timeout, such as a `Task`, and the work stops at the
+next frame, as described in
 [Errors and cancellation](#errors-and-cancellation).
 
 ## Safety

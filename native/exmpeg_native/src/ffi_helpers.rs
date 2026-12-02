@@ -13,11 +13,12 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, CString};
+use std::ptr::NonNull;
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avfilter::AVFilterGraph;
 use rsmpeg::avformat::AVFormatContextOutput;
-use rsmpeg::avutil::{AVAudioFifo, AVDictionary, AVFrame};
+use rsmpeg::avutil::{AVAudioFifo, AVDictionary, AVDictionaryRef, AVFrame};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
@@ -170,20 +171,20 @@ pub(crate) fn parse_filter_graph(spec: &CStr) -> Result<Vec<ParsedFilter>, Rsmpe
     // an empty description and starts a chain only at a filter. So both
     // arrays are non-NULL and hold `nb_chains` and `nb_filters` valid
     // pointers. Every `filter_name` is a C string, and `opts` is NULL or a
-    // dictionary whose entries have C string keys. We copy what we need,
-    // then free the segment once; nothing borrows from it afterwards.
+    // valid dictionary. We copy what we need, then free the segment once;
+    // nothing borrows from it afterwards.
     unsafe {
         let seg = &*segment;
         for &chain in std::slice::from_raw_parts(seg.chains, seg.nb_chains) {
             let chain = &*chain;
             for &params in std::slice::from_raw_parts(chain.filters, chain.nb_filters) {
                 let params = &*params;
-                let mut options = Vec::new();
-                let mut entry = ffi::av_dict_iterate(params.opts, std::ptr::null());
-                while !entry.is_null() {
-                    options.push(CStr::from_ptr((*entry).key).to_string_lossy().into_owned());
-                    entry = ffi::av_dict_iterate(params.opts, entry);
-                }
+                let options = NonNull::new(params.opts).map_or_else(Vec::new, |opts| {
+                    AVDictionaryRef::from_raw(opts)
+                        .iter()
+                        .map(|entry| entry.key().to_string_lossy().into_owned())
+                        .collect()
+                });
                 filters.push(ParsedFilter {
                     name: CStr::from_ptr(params.filter_name)
                         .to_string_lossy()

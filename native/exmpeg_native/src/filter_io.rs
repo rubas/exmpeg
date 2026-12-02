@@ -1,6 +1,8 @@
 //! Rejects a filter graph that reaches outside the graph: a filter or an
 //! option that reads or writes a file or URL, loads a plugin or a model,
-//! opens a socket, or captures the screen.
+//! opens a socket, or captures the screen. It also rejects the filters
+//! that wait on the wall clock inside FFmpeg, where a cancel cannot stop
+//! them.
 //!
 //! A `:video_filter` may come from an end user, so the check runs before
 //! FFmpeg creates any filter. A filter opens its files when it
@@ -16,7 +18,8 @@ use std::ffi::CStr;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 
-/// Filters that need a file, a URL, a plugin, a socket, or the screen.
+/// Filters that need a file, a URL, a plugin, a socket, or the screen, or
+/// that wait on the wall clock.
 const BLOCKED_FILTERS: &[&str] = &[
     // Open a file or URL as an input.
     "movie",
@@ -28,7 +31,6 @@ const BLOCKED_FILTERS: &[&str] = &[
     "lut3d",
     "removelogo",
     "find_rect",
-    "cover_rect",
     "fsync",
     "fieldhint",
     "nnedi",
@@ -71,6 +73,13 @@ const BLOCKED_FILTERS: &[&str] = &[
     "ddagrab",
     "gfxcapture",
     "vsrc_amf",
+    // Sleep until a wall-clock time or at the pace of the timestamps. The
+    // options allow any length, and the NIF checks for a cancel only
+    // between frames.
+    "cue",
+    "acue",
+    "realtime",
+    "arealtime",
 ];
 
 /// Options that read or write a file, on filters that work without them.
@@ -81,6 +90,7 @@ const BLOCKED_OPTIONS: &[(&str, &[&str])] = &[
     ("qrencodesrc", &["textfile"]),
     ("flite", &["textfile"]),
     ("showcqt", &["fontfile", "axisfile"]),
+    ("cover_rect", &["cover"]),
     ("life", &["filename", "f"]),
     ("cellauto", &["filename", "f"]),
     ("curves", &["psfile", "plot"]),
@@ -110,7 +120,7 @@ pub(crate) fn check(spec: &CStr) -> Result<(), NativeError> {
         if BLOCKED_FILTERS.contains(&filter.name.as_str()) {
             return Err(NativeError::new(
                 "invalid_request",
-                "video_filter uses a filter that reads or writes outside the filter graph",
+                "video_filter uses a filter that exmpeg blocks",
             )
             .with_detail("filter", filter.name));
         }
@@ -127,7 +137,7 @@ pub(crate) fn check(spec: &CStr) -> Result<(), NativeError> {
         {
             return Err(NativeError::new(
                 "invalid_request",
-                "video_filter sets a filter option that reads or writes a file",
+                "video_filter sets a filter option that exmpeg blocks",
             )
             .with_detail("option", option.clone())
             .with_detail("filter", filter.name));

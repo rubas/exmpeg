@@ -444,9 +444,9 @@ defmodule Exmpeg do
   - `:video_filter` - an FFmpeg filter chain such as `"crop=iw:ih-8:0:4"`.
     It replaces `:width`, `:height`, and `:fps`. The output keeps the
     timestamps the chain produces; a frame whose timestamp does not
-    advance is dropped. A filter that reads or writes outside the graph,
-    such as `movie`, or an option that names a file, such as the
-    `fontfile` of `drawtext`, returns
+    advance is dropped. When the video is re-encoded, a filter that reads
+    or writes outside the graph, such as `movie`, or an option that names
+    a file, such as the `fontfile` of `drawtext`, returns
     `{:error, %Exmpeg.Error{reason: :invalid_request}}`. The README
     section "Untrusted input" lists what the check covers.
   - `:sample_rate` - target audio sample rate in Hz.
