@@ -53,6 +53,12 @@ with strangers.
   `checksum-Elixir.Exmpeg.Native.exs` publishes the version to Hex, and
   Hex versions are immutable. Change each only in its release PR;
   `RELEASE.md` has the flow.
+- Callers pass a user's `:video_filter` to FFmpeg, so
+  `native/exmpeg_native/src/filter_io.rs` lists every filter and option
+  that opens a file, a URL, a plugin, or a socket. A filter that the list
+  does not name passes. With each FFmpeg bump, diff `libavfilter` of the
+  old and new release, such as `allfilters.c` and the option tables, and
+  list each new filter or option that opens one.
 - `rsmpeg` comes from our fork `rubas/rsmpeg` at a pinned `rev`. The
   `TODO(revert: ...)` in `native/exmpeg_native/Cargo.toml` names when to go
   back to crates.io. `task upgrade` skips git dependencies, so move the

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Breaking: `transcode/3` rejects a `:video_filter` that reaches outside
+  the filter graph. Before, a filter string could draw a local file into
+  the output (`movie=/etc/passwd:f=tty`), send an HTTP request
+  (`movie=http\://host/path`), write a file (`psnr=stats_file=/path`), or,
+  in a source build against a distro FFmpeg, load a plugin library from a
+  path (`frei0r`, `ladspa`). Now the call returns
+  `{:error, %Exmpeg.Error{reason: :invalid_request}}` before FFmpeg
+  creates any filter, and `details` names the filter and the option. The
+  README section "Untrusted input" lists what the check covers.
+
 ## 0.7.0 - 2026-11-12
 
 ### Changed

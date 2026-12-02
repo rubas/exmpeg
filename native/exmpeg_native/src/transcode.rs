@@ -26,6 +26,7 @@ use crate::atomic_output;
 use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
+use crate::filter_io;
 use crate::progress::ProgressEmitter;
 
 #[derive(Default, NifMap)]
@@ -569,6 +570,10 @@ fn build_video_graph(
     src_fps: (i32, i32),
     filter_spec: &str,
 ) -> Result<VideoFilterGraph, NativeError> {
+    let spec = CString::new(filter_spec)
+        .map_err(|_| NativeError::new("invalid_request", "video_filter contains a NUL byte"))?;
+    filter_io::check(&spec).map_err(|err| err.with_detail("spec", filter_spec.to_owned()))?;
+
     let graph = AVFilterGraph::new();
     let buffersrc = AVFilter::get_by_name(c"buffer")
         .ok_or_else(|| NativeError::new("runtime_error", "filter `buffer` missing from build"))?;
@@ -587,9 +592,6 @@ fn build_video_graph(
     .map_err(|_| {
         NativeError::new("runtime_error", "buffersrc args could not be encoded as a C string")
     })?;
-
-    let spec = CString::new(filter_spec)
-        .map_err(|_| NativeError::new("invalid_request", "video_filter contains a NUL byte"))?;
 
     // The buffersrc / buffersink contexts borrow from `graph`. We
     // restrict their lifetime to this inner scope so `graph` is free to

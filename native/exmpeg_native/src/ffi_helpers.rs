@@ -15,6 +15,7 @@
 use std::ffi::{CStr, CString};
 
 use rsmpeg::avcodec::AVCodecParameters;
+use rsmpeg::avfilter::AVFilterGraph;
 use rsmpeg::avformat::AVFormatContextOutput;
 use rsmpeg::avutil::{AVAudioFifo, AVDictionary, AVFrame};
 use rsmpeg::error::RsmpegError;
@@ -136,6 +137,64 @@ pub(crate) fn set_format_metadata(output: &mut AVFormatContextOutput, tags: &[(S
             (*output.as_mut_ptr()).metadata = dict.into_raw().as_ptr();
         }
     }
+}
+
+/// A filter in a filter graph description: its name and the names of the
+/// options it sets. A positional option gets the name of the option at
+/// its position, as FFmpeg resolves it.
+pub(crate) struct ParsedFilter {
+    pub(crate) name: String,
+    pub(crate) options: Vec<String>,
+}
+
+/// Parse `spec` with FFmpeg's own graph parser, without creating a filter.
+/// `AVFilterGraph::parse_ptr` runs the same parser, so it creates exactly
+/// these filters with these options from the same string.
+pub(crate) fn parse_filter_graph(spec: &CStr) -> Result<Vec<ParsedFilter>, RsmpegError> {
+    let mut graph = AVFilterGraph::new();
+    let mut segment = std::ptr::null_mut();
+    // SAFETY: `graph` is a valid, allocated graph, and `spec` a valid C
+    // string; both outlive the call. The parser only allocates the
+    // segment and keeps `graph` for logging. On failure it frees what it
+    // allocated and leaves `segment` NULL.
+    let ret = unsafe {
+        ffi::avfilter_graph_segment_parse(graph.as_mut_ptr(), spec.as_ptr(), 0, &raw mut segment)
+    };
+    if ret < 0 {
+        return Err(RsmpegError::from(ret));
+    }
+
+    let mut filters = Vec::new();
+    // SAFETY: on success `segment` points to a segment with at least one
+    // chain, and each chain has at least one filter: the parser fails on
+    // an empty description and starts a chain only at a filter. So both
+    // arrays are non-NULL and hold `nb_chains` and `nb_filters` valid
+    // pointers. Every `filter_name` is a C string, and `opts` is NULL or a
+    // dictionary whose entries have C string keys. We copy what we need,
+    // then free the segment once; nothing borrows from it afterwards.
+    unsafe {
+        let seg = &*segment;
+        for &chain in std::slice::from_raw_parts(seg.chains, seg.nb_chains) {
+            let chain = &*chain;
+            for &params in std::slice::from_raw_parts(chain.filters, chain.nb_filters) {
+                let params = &*params;
+                let mut options = Vec::new();
+                let mut entry = ffi::av_dict_iterate(params.opts, std::ptr::null());
+                while !entry.is_null() {
+                    options.push(CStr::from_ptr((*entry).key).to_string_lossy().into_owned());
+                    entry = ffi::av_dict_iterate(params.opts, entry);
+                }
+                filters.push(ParsedFilter {
+                    name: CStr::from_ptr(params.filter_name)
+                        .to_string_lossy()
+                        .into_owned(),
+                    options,
+                });
+            }
+        }
+        ffi::avfilter_graph_segment_free(&raw mut segment);
+    }
+    Ok(filters)
 }
 
 #[cfg(test)]

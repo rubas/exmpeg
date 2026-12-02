@@ -17,6 +17,7 @@ mod errors;
 mod extract_audio;
 mod extract_frame;
 mod ffi_helpers;
+mod filter_io;
 mod input;
 mod probe;
 mod progress;
