@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- CI uses OTP 29.2 (was 29.1.3), which fixes GHSA-c27v-55x7-wfvf in
+  `public_key` and six other OTP advisories.
+
 ## 0.8.1 - 2026-12-02
 
 ### Security
