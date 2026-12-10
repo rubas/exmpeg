@@ -341,6 +341,7 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                     &mut output,
                     &out_time_bases,
                     &mut packets_written,
+                    &mut cancel,
                 )?;
             }
         }
@@ -372,6 +373,7 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                     &mut output,
                     &out_time_bases,
                     &mut packets_written,
+                    &mut cancel,
                 )?;
             }
             StreamPipeline::Copy { .. } => {}
@@ -878,6 +880,7 @@ fn process_audio_packet(
     output: &mut AVFormatContextOutput,
     out_time_bases: &[ffi::AVRational],
     packets_written: &mut u64,
+    cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
     let StreamPipeline::Audio {
         in_tb,
@@ -899,6 +902,7 @@ fn process_audio_packet(
 
     decoder.send_packet(packet)?;
     loop {
+        cancel.check()?;
         let frame = match decoder.receive_frame() {
             Ok(f) => f,
             Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => break,
@@ -941,15 +945,32 @@ fn process_audio_packet(
 
     // Without a decoded frame there is nothing in swresample or the FIFO.
     if let (None, Some(clock)) = (packet, clock) {
-        // Drain swresample, then flush the FIFO including a possibly
-        // partial last frame.
+        // Drain swresample per chunk, flushing full encoder frames and
+        // checking liveness each iteration so an upsampling backlog from the
+        // per-frame output cap neither fills the FIFO unboundedly nor ignores
+        // cancellation, then flush any remaining partial frame.
         loop {
+            cancel.check()?;
             let mut tail = crate::audio::empty_resample_frame(dst_layout, *dst_fmt, *dst_rate)?;
             swr.convert_frame(None, &mut tail)?;
             if tail.nb_samples == 0 {
                 break;
             }
             ffi_helpers::write_fifo_frame(fifo, &tail)?;
+            flush_fifo_to_encoder(
+                fifo,
+                *frame_size,
+                *dst_fmt,
+                *dst_rate,
+                dst_layout,
+                &mut clock.next_pts,
+                encoder,
+                output,
+                *out_idx,
+                out_time_bases,
+                packets_written,
+                false,
+            )?;
         }
         flush_fifo_to_encoder(
             fifo,

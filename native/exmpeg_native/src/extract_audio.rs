@@ -284,9 +284,12 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
 
     // The resampler and FIFO only exist on the conversion path; drain
     // both before flushing the encoder. The passthrough path has nothing
-    // buffered between the decoder and the encoder.
+    // buffered between the decoder and the encoder. Drain full frames and
+    // check liveness per chunk so an upsampling backlog from the per-frame
+    // output cap neither fills the FIFO unboundedly nor ignores cancellation.
     if let (Some(swr), Some(fifo)) = (swr.as_mut(), fifo.as_mut()) {
         loop {
+            cancel.check()?;
             let mut tail =
                 crate::audio::empty_resample_frame(&target_layout, target_fmt, target_rate)?;
             swr.convert_frame(None, &mut tail)?;
@@ -294,6 +297,19 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
                 break;
             }
             ffi_helpers::write_fifo_frame(fifo, &tail)?;
+            drain_fifo(
+                fifo,
+                frame_size,
+                target_fmt,
+                target_rate,
+                &target_layout,
+                &mut samples_written,
+                &mut packets_written,
+                &mut encoder,
+                &mut output,
+                out_tb,
+                false,
+            )?;
         }
         drain_fifo(
             fifo,

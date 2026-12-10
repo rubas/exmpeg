@@ -1520,6 +1520,110 @@ defmodule Exmpeg.IntegrationTest do
     assert eventually(fn -> partials_for(out) == [] and not File.exists?(out) end, 2_000)
   end
 
+  test "1 Hz WAV upsampled past the per-frame cap preserves all tail samples" do
+    # 129 samples at 1 Hz fit in one packet and expand to 2,064,000 samples
+    # at 16 kHz, past the 1 Mi-sample per-frame resample cap, leaving a
+    # 640-sample final partial frame (2,015 * 1,024 + 640).
+    wav = one_hz_wav(129)
+    tag = System.unique_integer([:positive])
+    extract_out = Path.join(System.tmp_dir!(), "exmpeg_1hz_extract_#{tag}.wav")
+    transcode_out = Path.join(System.tmp_dir!(), "exmpeg_1hz_transcode_#{tag}.wav")
+
+    on_exit(fn ->
+      File.rm(extract_out)
+      File.rm(transcode_out)
+    end)
+
+    assert {:ok, %{sample_rate: 16_000, samples_written: 2_064_000}} =
+             Exmpeg.extract_audio({:memory, wav}, extract_out, sample_rate: 16_000, channels: 1)
+
+    assert {:ok, %{streams_reencoded: 1, packets_written: 2_016}} =
+             Exmpeg.transcode({:memory, wav}, transcode_out,
+               audio_codec: "pcm_s16le",
+               sample_rate: 16_000,
+               channels: 1
+             )
+  end
+
+  test "killing the caller during extract_audio resampler tail drain cancels and cleans up" do
+    assert_cancels_in_resampler_tail("extract", fn wav, out ->
+      Exmpeg.extract_audio({:memory, wav}, out,
+        sample_rate: 48_000,
+        channels: 1,
+        bitrate: 64_000
+      )
+    end)
+  end
+
+  test "killing the caller during transcode resampler tail drain cancels and cleans up" do
+    assert_cancels_in_resampler_tail("transcode", fn wav, out ->
+      Exmpeg.transcode({:memory, wav}, out,
+        audio_codec: "aac",
+        sample_rate: 48_000,
+        channels: 1,
+        audio_bitrate: 64_000
+      )
+    end)
+  end
+
+  # Wait until the partial output grows past one main-loop frame so the kill
+  # lands inside the EOF resampler tail loop. Without per-chunk FIFO draining
+  # and liveness checks, encoding runs in one uncancellable flush after the
+  # tail backlog finishes piling up in memory.
+  defp assert_cancels_in_resampler_tail(label, run_fun) do
+    wav = one_hz_wav(2_048)
+
+    out =
+      Path.join(
+        System.tmp_dir!(),
+        "exmpeg_cancel_tail_#{label}_#{System.unique_integer([:positive])}.aac"
+      )
+
+    on_exit(fn ->
+      File.rm(out)
+      out |> partials_for() |> Enum.each(&File.rm/1)
+    end)
+
+    parent = self()
+
+    pid =
+      spawn(fn ->
+        send(parent, {:started, self()})
+        run_fun.(wav, out)
+      end)
+
+    assert_receive {:started, ^pid}, 5_000
+    assert eventually(fn -> partial_bytes(out) >= 262_144 end, 10_000)
+
+    Process.exit(pid, :kill)
+
+    assert eventually(fn -> partials_for(out) == [] and not File.exists?(out) end, 2_000)
+  end
+
+  # Setting byte_rate and block_align to 0 makes FFmpeg's WAV demuxer hand
+  # out full 4,096-byte (2,048-sample) packets instead of 1-sample packets,
+  # so upsampling hits the 1 Mi-sample output cap and backs up swresample.
+  defp one_hz_wav(sample_count) do
+    data = :binary.copy(<<1::little-signed-16>>, sample_count)
+    data_size = byte_size(data)
+
+    <<"RIFF", 36 + data_size::little-32, "WAVE", "fmt ", 16::little-32, 1::little-16, 1::little-16, 1::little-32,
+      0::little-32, 0::little-16, 16::little-16, "data", data_size::little-32, data::binary>>
+  end
+
+  defp partial_bytes(out) do
+    case partials_for(out) do
+      [path | _] ->
+        case File.stat(path) do
+          {:ok, %{size: size}} -> size
+          {:error, _} -> 0
+        end
+
+      [] ->
+        0
+    end
+  end
+
   defp drain_progress(acc) do
     receive do
       {:exmpeg_progress, msg} -> drain_progress([msg | acc])
