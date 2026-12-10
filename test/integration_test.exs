@@ -1543,12 +1543,21 @@ defmodule Exmpeg.IntegrationTest do
                sample_rate: 16_000,
                channels: 1
              )
+
+    {duration_ts, 0} =
+      System.cmd(
+        "ffprobe",
+        ~w(-v error -select_streams a:0 -show_entries stream=duration_ts -of default=nw=1:nk=1 #{transcode_out}),
+        env: %{}
+      )
+
+    assert String.trim(duration_ts) == "2064000"
   end
 
   test "killing the caller during extract_audio resampler tail drain cancels and cleans up" do
     assert_cancels_in_resampler_tail("extract", fn wav, out ->
       Exmpeg.extract_audio({:memory, wav}, out,
-        sample_rate: 48_000,
+        sample_rate: 96_000,
         channels: 1,
         bitrate: 64_000
       )
@@ -1559,19 +1568,20 @@ defmodule Exmpeg.IntegrationTest do
     assert_cancels_in_resampler_tail("transcode", fn wav, out ->
       Exmpeg.transcode({:memory, wav}, out,
         audio_codec: "aac",
-        sample_rate: 48_000,
+        sample_rate: 96_000,
         channels: 1,
         audio_bitrate: 64_000
       )
     end)
   end
 
-  # Wait until the partial output grows past one main-loop frame so the kill
-  # lands inside the EOF resampler tail loop. Without per-chunk FIFO draining
-  # and liveness checks, encoding runs in one uncancellable flush after the
-  # tail backlog finishes piling up in memory.
+  # 8,192 samples at 1 Hz (4 packets) expand to 786,432,000 samples at 96 kHz
+  # (~15 s of AAC encoding), so finishing the tail cannot fit inside the 2 s
+  # cleanup window via transcode's pre-trailer cancel check. The 4 main-loop
+  # frames encode under 256 KiB, so waiting for 262,144 bytes lands the kill
+  # inside the EOF resampler tail loop.
   defp assert_cancels_in_resampler_tail(label, run_fun) do
-    wav = one_hz_wav(2_048)
+    wav = one_hz_wav(8_192)
 
     out =
       Path.join(
