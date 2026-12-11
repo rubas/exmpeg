@@ -2,10 +2,11 @@
 //! `transcode`).
 
 use rsmpeg::avcodec::{AVCodecContext, AVCodecRef};
-use rsmpeg::avutil::{AVChannelLayout, AVFrame};
+use rsmpeg::avutil::{AVAudioFifo, AVChannelLayout, AVFrame};
 use rsmpeg::ffi;
 
 use crate::errors::NativeError;
+use crate::ffi_helpers;
 
 /// Resolve the target channel count for an audio re-encode.
 ///
@@ -88,6 +89,25 @@ pub(crate) fn empty_resample_frame(
     dst.set_ch_layout(layout.clone().into_inner());
     dst.get_buffer(0)?;
     Ok(dst)
+}
+
+/// Take `nb_samples` from `fifo` as one frame. The FIFO must hold at
+/// least that many.
+pub(crate) fn read_fifo_frame(
+    fifo: &mut AVAudioFifo,
+    nb_samples: i32,
+    fmt: i32,
+    sample_rate: i32,
+    layout: &AVChannelLayout,
+) -> Result<AVFrame, NativeError> {
+    let mut frame = AVFrame::new();
+    frame.set_nb_samples(nb_samples);
+    frame.set_sample_rate(sample_rate);
+    frame.set_format(fmt);
+    frame.set_ch_layout(layout.clone().into_inner());
+    frame.get_buffer(0)?;
+    ffi_helpers::read_fifo_into_frame(fifo, &mut frame)?;
+    Ok(frame)
 }
 
 /// Worst-case output sample count for a resample step, with a small

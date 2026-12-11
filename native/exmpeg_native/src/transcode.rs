@@ -9,7 +9,7 @@
 //!
 //! Unsupported / unknown codec names surface as `:unsupported`.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::path::Path;
 
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef};
@@ -94,37 +94,41 @@ enum StreamPipeline {
         out_idx: i32,
         in_tb: ffi::AVRational,
     },
-    Video {
-        in_idx: usize,
-        out_idx: i32,
-        decoder: AVCodecContext,
-        encoder: AVCodecContext,
-        graph: VideoFilterGraph,
-        /// Pts for a decoded frame that has none, in the input time_base:
-        /// the previous frame's pts plus its duration, as the ffmpeg CLI
-        /// extrapolates. A raw H.264 stream carries no timestamps.
-        next_in_pts: i64,
-        /// One frame at the source rate, in the input time_base, for a
-        /// frame without a duration.
-        frame_step: i64,
-        /// Last pts sent to the encoder, in the sink time_base.
-        last_out_pts: i64,
-    },
-    Audio {
-        in_idx: usize,
-        in_tb: ffi::AVRational,
-        out_idx: i32,
-        decoder: AVCodecContext,
-        encoder: AVCodecContext,
-        swr: SwrContext,
-        fifo: AVAudioFifo,
-        frame_size: i32,
-        dst_layout: AVChannelLayout,
-        dst_fmt: i32,
-        dst_rate: i32,
-        /// `None` until the first frame is decoded.
-        clock: Option<AudioClock>,
-    },
+    Video(VideoPipeline),
+    Audio(AudioPipeline),
+}
+
+struct VideoPipeline {
+    in_idx: usize,
+    out_idx: i32,
+    decoder: AVCodecContext,
+    encoder: AVCodecContext,
+    graph: VideoFilterGraph,
+    /// Pts for a decoded frame that has none, in the input time_base:
+    /// the previous frame's pts plus its duration, as the ffmpeg CLI
+    /// extrapolates. A raw H.264 stream carries no timestamps.
+    next_in_pts: i64,
+    /// One frame at the source rate, in the input time_base, for a
+    /// frame without a duration.
+    frame_step: i64,
+    /// Last pts sent to the encoder, in the sink time_base.
+    last_out_pts: i64,
+}
+
+struct AudioPipeline {
+    in_idx: usize,
+    in_tb: ffi::AVRational,
+    out_idx: i32,
+    decoder: AVCodecContext,
+    encoder: AVCodecContext,
+    swr: SwrContext,
+    fifo: AVAudioFifo,
+    frame_size: i32,
+    dst_layout: AVChannelLayout,
+    dst_fmt: i32,
+    dst_rate: i32,
+    /// `None` until the first frame is decoded.
+    clock: Option<AudioClock>,
 }
 
 /// Output timeline of a re-encoded audio stream. The first decoded frame
@@ -210,59 +214,50 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
             continue;
         }
 
-        let want_reencode = should_reencode(codec_type, opts);
+        let pipeline = match reencode(codec_type, opts) {
+            None => {
+                let mut new_codecpar = rsmpeg::avcodec::AVCodecParameters::new();
+                new_codecpar.copy(&codecpar);
+                ffi_helpers::clear_codec_tag(&mut new_codecpar);
 
-        if !want_reencode {
-            let mut new_codecpar = rsmpeg::avcodec::AVCodecParameters::new();
-            new_codecpar.copy(&codecpar);
-            ffi_helpers::clear_codec_tag(&mut new_codecpar);
-
-            let out_idx;
-            {
-                let mut out_stream = output.new_stream();
-                out_stream.set_codecpar(new_codecpar);
-                out_stream.set_time_base(in_tb);
-                out_idx = out_stream.index;
+                let out_idx;
+                {
+                    let mut out_stream = output.new_stream();
+                    out_stream.set_codecpar(new_codecpar);
+                    out_stream.set_time_base(in_tb);
+                    out_idx = out_stream.index;
+                }
+                streams_copied += 1;
+                StreamPipeline::Copy {
+                    in_idx,
+                    out_idx,
+                    in_tb,
+                }
             }
-            pipelines.push(StreamPipeline::Copy {
-                in_idx,
-                out_idx,
-                in_tb,
-            });
-            streams_copied += 1;
-            continue;
-        }
-
-        // `should_reencode` returns true only for video / audio, so by
-        // the time we reach here the codec_type is guaranteed to be
-        // one of those two. Subtitles / data already left the loop
-        // through the `if !want_reencode` branch above.
-        match codec_type {
-            ffi::AVMEDIA_TYPE_VIDEO => {
-                let pipeline = build_video_pipeline(&mut output, stream, global_header, opts)?;
-                pipelines.push(pipeline);
+            Some(Reencode::Video(codec)) => {
                 streams_reencoded += 1;
+                StreamPipeline::Video(build_video_pipeline(
+                    &mut output,
+                    stream,
+                    codec,
+                    global_header,
+                    opts,
+                )?)
             }
-            ffi::AVMEDIA_TYPE_AUDIO => {
-                let pipeline = build_audio_pipeline(
+            Some(Reencode::Audio(codec)) => {
+                streams_reencoded += 1;
+                StreamPipeline::Audio(build_audio_pipeline(
                     &mut output,
                     &codecpar,
                     in_idx,
                     in_tb,
+                    codec,
                     global_header,
                     opts,
-                )?;
-                pipelines.push(pipeline);
-                streams_reencoded += 1;
+                )?)
             }
-            other => {
-                return Err(NativeError::new(
-                    "runtime_error",
-                    "should_reencode signalled re-encode for an unexpected codec type",
-                )
-                .with_detail("codec_type", other.to_string()));
-            }
-        }
+        };
+        pipelines.push(pipeline);
     }
 
     if streams_copied + streams_reencoded == 0 {
@@ -324,9 +319,9 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                 output.interleaved_write_frame(&mut packet)?;
                 packets_written += 1;
             }
-            StreamPipeline::Video { .. } => {
+            StreamPipeline::Video(video) => {
                 process_video_packet(
-                    pipeline,
+                    video,
                     Some(&packet),
                     &mut output,
                     &out_time_bases,
@@ -334,9 +329,9 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                     &mut cancel,
                 )?;
             }
-            StreamPipeline::Audio { .. } => {
+            StreamPipeline::Audio(audio) => {
                 process_audio_packet(
-                    pipeline,
+                    audio,
                     Some(&packet),
                     &mut output,
                     &out_time_bases,
@@ -356,9 +351,9 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
     for pipeline in &mut pipelines {
         cancel.check()?;
         match pipeline {
-            StreamPipeline::Video { .. } => {
+            StreamPipeline::Video(video) => {
                 process_video_packet(
-                    pipeline,
+                    video,
                     None,
                     &mut output,
                     &out_time_bases,
@@ -366,9 +361,9 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                     &mut cancel,
                 )?;
             }
-            StreamPipeline::Audio { .. } => {
+            StreamPipeline::Audio(audio) => {
                 process_audio_packet(
-                    pipeline,
+                    audio,
                     None,
                     &mut output,
                     &out_time_bases,
@@ -398,16 +393,24 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
     })
 }
 
-fn should_reencode(codec_type: i32, opts: &TranscodeOpts) -> bool {
+/// The encoder a stream is re-encoded with.
+enum Reencode<'a> {
+    Video(&'a str),
+    Audio(&'a str),
+}
+
+/// `None` copies the stream. Only video and audio streams are re-encoded.
+fn reencode(codec_type: i32, opts: &TranscodeOpts) -> Option<Reencode<'_>> {
     match codec_type {
-        ffi::AVMEDIA_TYPE_VIDEO => !is_copy(opts.video_codec.as_deref()),
-        ffi::AVMEDIA_TYPE_AUDIO => !is_copy(opts.audio_codec.as_deref()),
-        _ => false,
+        ffi::AVMEDIA_TYPE_VIDEO => encoder_name(opts.video_codec.as_deref()).map(Reencode::Video),
+        ffi::AVMEDIA_TYPE_AUDIO => encoder_name(opts.audio_codec.as_deref()).map(Reencode::Audio),
+        _ => None,
     }
 }
 
-fn is_copy(opt: Option<&str>) -> bool {
-    matches!(opt, None | Some("" | "copy"))
+/// An omitted codec, `""`, and `"copy"` keep the original packets.
+fn encoder_name(codec: Option<&str>) -> Option<&str> {
+    codec.filter(|name| !matches!(*name, "" | "copy"))
 }
 
 fn find_encoder_by_name_owned(name: &str) -> Result<AVCodecRef<'static>, NativeError> {
@@ -422,9 +425,10 @@ fn find_encoder_by_name_owned(name: &str) -> Result<AVCodecRef<'static>, NativeE
 fn build_video_pipeline(
     output: &mut AVFormatContextOutput,
     stream: &AVStreamRef<'_>,
+    codec: &str,
     global_header: bool,
     opts: &TranscodeOpts,
-) -> Result<StreamPipeline, NativeError> {
+) -> Result<VideoPipeline, NativeError> {
     let in_idx = stream.index as usize;
     let in_tb = stream.time_base;
     let codecpar = stream.codecpar();
@@ -436,7 +440,7 @@ fn build_video_pipeline(
     decoder.set_time_base(in_tb);
     decoder.open(None)?;
 
-    let encoder_codec = find_encoder_by_name_owned(opts.video_codec.as_deref().unwrap_or("h264"))?;
+    let encoder_codec = find_encoder_by_name_owned(codec)?;
 
     let src_w = decoder.width;
     let src_h = decoder.height;
@@ -524,7 +528,7 @@ fn build_video_pipeline(
         out_idx = out_stream.index;
     }
 
-    Ok(StreamPipeline::Video {
+    Ok(VideoPipeline {
         in_idx,
         out_idx,
         decoder,
@@ -591,9 +595,7 @@ fn build_video_graph(
         "video_size={src_w}x{src_h}:pix_fmt={src_fmt}:time_base={}/{}:pixel_aspect={sar_num}/{sar_den}:frame_rate={}/{}",
         src_tb.num, src_tb.den, src_fps.0, src_fps.1
     ))
-    .map_err(|_| {
-        NativeError::new("runtime_error", "buffersrc args could not be encoded as a C string")
-    })?;
+    .expect("buffersrc args hold only fixed text and integers");
 
     // The buffersrc / buffersink contexts borrow from `graph`. We
     // restrict their lifetime to this inner scope so `graph` is free to
@@ -641,9 +643,10 @@ fn build_audio_pipeline(
     codecpar: &rsmpeg::avcodec::AVCodecParametersRef<'_>,
     in_idx: usize,
     in_tb: ffi::AVRational,
+    codec: &str,
     global_header: bool,
     opts: &TranscodeOpts,
-) -> Result<StreamPipeline, NativeError> {
+) -> Result<AudioPipeline, NativeError> {
     let decoder_codec = AVCodec::find_decoder(codecpar.codec_id).ok_or_else(|| {
         NativeError::new("unsupported", "no decoder available for input audio stream")
     })?;
@@ -655,7 +658,7 @@ fn build_audio_pipeline(
     decoder.set_pkt_timebase(in_tb);
     decoder.open(None)?;
 
-    let encoder_codec = find_encoder_by_name_owned(opts.audio_codec.as_deref().unwrap_or("aac"))?;
+    let encoder_codec = find_encoder_by_name_owned(codec)?;
     let mut encoder = AVCodecContext::new(&encoder_codec);
 
     let dst_rate = opts.sample_rate.unwrap_or(decoder.sample_rate).max(1);
@@ -709,7 +712,7 @@ fn build_audio_pipeline(
     let frame_size = encoder.frame_size;
     let fifo = AVAudioFifo::new(dst_fmt, dst_channels, frame_size.max(1));
 
-    Ok(StreamPipeline::Audio {
+    Ok(AudioPipeline {
         in_idx,
         in_tb,
         out_idx,
@@ -726,14 +729,14 @@ fn build_audio_pipeline(
 }
 
 fn process_video_packet(
-    pipeline: &mut StreamPipeline,
+    pipeline: &mut VideoPipeline,
     packet: Option<&rsmpeg::avcodec::AVPacket>,
     output: &mut AVFormatContextOutput,
     out_time_bases: &[ffi::AVRational],
     packets_written: &mut u64,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
-    let StreamPipeline::Video {
+    let VideoPipeline {
         out_idx,
         decoder,
         encoder,
@@ -742,10 +745,7 @@ fn process_video_packet(
         frame_step,
         last_out_pts,
         ..
-    } = pipeline
-    else {
-        return Ok(());
-    };
+    } = pipeline;
 
     decoder.send_packet(packet)?;
     loop {
@@ -875,14 +875,14 @@ fn drain_filter_and_encode(
 }
 
 fn process_audio_packet(
-    pipeline: &mut StreamPipeline,
+    pipeline: &mut AudioPipeline,
     packet: Option<&rsmpeg::avcodec::AVPacket>,
     output: &mut AVFormatContextOutput,
     out_time_bases: &[ffi::AVRational],
     packets_written: &mut u64,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
-    let StreamPipeline::Audio {
+    let AudioPipeline {
         in_tb,
         out_idx,
         decoder,
@@ -895,10 +895,7 @@ fn process_audio_packet(
         dst_rate,
         clock,
         ..
-    } = pipeline
-    else {
-        return Ok(());
-    };
+    } = pipeline;
 
     decoder.send_packet(packet)?;
     loop {
@@ -1020,7 +1017,7 @@ fn flush_fifo_to_encoder(
         } else {
             return Ok(());
         };
-        let frame = read_fifo_frame(fifo, take, fmt, sample_rate, layout)?;
+        let frame = crate::audio::read_fifo_frame(fifo, take, fmt, sample_rate, layout)?;
         encode_audio_frame(
             frame,
             samples_written,
@@ -1031,28 +1028,6 @@ fn flush_fifo_to_encoder(
             packets_written,
         )?;
     }
-}
-
-fn read_fifo_frame(
-    fifo: &mut AVAudioFifo,
-    nb_samples: i32,
-    fmt: i32,
-    sample_rate: i32,
-    layout: &AVChannelLayout,
-) -> Result<AVFrame, NativeError> {
-    let mut frame = AVFrame::new();
-    frame.set_nb_samples(nb_samples);
-    frame.set_sample_rate(sample_rate);
-    frame.set_format(fmt);
-    frame.set_ch_layout(layout.clone().into_inner());
-    frame.get_buffer(0)?;
-
-    let read = ffi_helpers::read_fifo_into_frame(fifo, &mut frame, nb_samples)?;
-    if read != nb_samples {
-        // Truncate frame length so the encoder sees only what was read.
-        frame.set_nb_samples(read);
-    }
-    Ok(frame)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1164,14 +1139,8 @@ impl StreamPipeline {
     fn in_index(&self) -> usize {
         match self {
             StreamPipeline::Copy { in_idx, .. }
-            | StreamPipeline::Video { in_idx, .. }
-            | StreamPipeline::Audio { in_idx, .. } => *in_idx,
+            | StreamPipeline::Video(VideoPipeline { in_idx, .. })
+            | StreamPipeline::Audio(AudioPipeline { in_idx, .. }) => *in_idx,
         }
     }
 }
-
-// Suppress unused-import warning: `CStr` is used via the `c"..."` literal
-// macro in error metadata. Keeping the import explicit avoids an
-// unused-import warning while making future use obvious.
-#[allow(dead_code)]
-const _UNUSED: &CStr = c"";

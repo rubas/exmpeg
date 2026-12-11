@@ -371,19 +371,18 @@ fn pick_encoder(ext: Option<&str>) -> Result<AVCodecRef<'static>, NativeError> {
 
 fn pick_sample_rate(codec: &AVCodecRef<'static>, requested: Option<i32>, src: i32) -> i32 {
     let candidate = requested.unwrap_or(src).max(1);
-    if let Some(rates) = codec.supported_samplerates() {
+    match codec.supported_samplerates() {
         // The encoder accepts only a fixed list (libopus: 8/12/16/24/48k;
         // some others have similar lists). If the candidate is not on
         // it, snap to the closest supported value so we surface a real
         // output instead of an encoder-open error.
-        if !rates.is_empty() && !rates.contains(&candidate) {
-            return *rates
-                .iter()
-                .min_by_key(|r| (candidate - **r).abs())
-                .unwrap_or(&candidate);
-        }
+        Some(rates) if !rates.contains(&candidate) => rates
+            .iter()
+            .copied()
+            .min_by_key(|rate| (candidate - rate).abs())
+            .unwrap_or(candidate),
+        _ => candidate,
     }
-    candidate
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -413,20 +412,11 @@ fn drain_fifo(
             return Ok(());
         };
 
-        let mut frame = AVFrame::new();
-        frame.set_nb_samples(take);
-        frame.set_sample_rate(sample_rate);
-        frame.set_format(fmt);
-        frame.set_ch_layout(layout.clone().into_inner());
-        frame.get_buffer(0)?;
-        let read = ffi_helpers::read_fifo_into_frame(fifo, &mut frame, take)?;
-        if read != take {
-            frame.set_nb_samples(read);
-        }
+        let mut frame = crate::audio::read_fifo_frame(fifo, take, fmt, sample_rate, layout)?;
         // Monotonic PTS in encoder time_base (1 / sample_rate). Some
         // muxers (WAV) print a warning otherwise.
         frame.set_pts(*samples_written as i64);
-        *samples_written += u64::try_from(read).unwrap_or(0);
+        *samples_written += u64::try_from(take).unwrap_or(0);
 
         encoder.send_frame(Some(&frame))?;
         write_drained_packets(encoder, output, out_tb, packets_written)?;
