@@ -97,19 +97,18 @@ pub(crate) fn write_fifo_frame(fifo: &mut AVAudioFifo, frame: &AVFrame) -> Resul
     unsafe { fifo.write(frame.extended_data.cast_const(), frame.nb_samples) }
 }
 
-/// Read up to `nb_samples` from `fifo` into `frame`. Returns the number
-/// of samples actually read. `frame` must have buffers sized to hold
-/// `nb_samples` in the FIFO's sample format.
+/// Fill `frame` with `frame.nb_samples` samples from `fifo`. `frame`
+/// must have buffers from `get_buffer` in the FIFO's sample format, and
+/// the FIFO must hold at least `frame.nb_samples` samples, so the read
+/// fills the whole frame.
 pub(crate) fn read_fifo_into_frame(
     fifo: &mut AVAudioFifo,
     frame: &mut AVFrame,
-    nb_samples: i32,
-) -> Result<i32, RsmpegError> {
-    // SAFETY: see `write_fifo_frame`; the frame's buffers are sized to
-    // hold `nb_samples` and `av_audio_fifo_read` writes at most that
-    // many. The caller validates that the FIFO has at least
-    // `nb_samples` available before calling.
-    unsafe { fifo.read(frame.extended_data.cast_const(), nb_samples) }
+) -> Result<(), RsmpegError> {
+    // SAFETY: see `write_fifo_frame`; the frame's buffers hold
+    // `nb_samples` samples and `av_audio_fifo_read` writes at most that
+    // many.
+    unsafe { fifo.read(frame.extended_data.cast_const(), frame.nb_samples) }.map(drop)
 }
 
 /// Attach container-level metadata tags (`title`, `artist`, `encoder`,
