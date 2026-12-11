@@ -408,9 +408,9 @@ fn reencode(codec_type: i32, opts: &TranscodeOpts) -> Option<Reencode<'_>> {
     }
 }
 
-/// An omitted codec, `""`, and `"copy"` keep the original packets.
+/// An omitted codec and `"copy"` keep the original packets.
 fn encoder_name(codec: Option<&str>) -> Option<&str> {
-    codec.filter(|name| !matches!(*name, "" | "copy"))
+    codec.filter(|name| *name != "copy")
 }
 
 fn find_encoder_by_name_owned(name: &str) -> Result<AVCodecRef<'static>, NativeError> {

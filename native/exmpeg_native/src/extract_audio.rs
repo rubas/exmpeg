@@ -371,18 +371,19 @@ fn pick_encoder(ext: Option<&str>) -> Result<AVCodecRef<'static>, NativeError> {
 
 fn pick_sample_rate(codec: &AVCodecRef<'static>, requested: Option<i32>, src: i32) -> i32 {
     let candidate = requested.unwrap_or(src).max(1);
-    match codec.supported_samplerates() {
-        // The encoder accepts only a fixed list (libopus: 8/12/16/24/48k;
-        // some others have similar lists). If the candidate is not on
-        // it, snap to the closest supported value so we surface a real
-        // output instead of an encoder-open error.
-        Some(rates) if !rates.contains(&candidate) => rates
-            .iter()
-            .copied()
-            .min_by_key(|rate| (candidate - rate).abs())
-            .unwrap_or(candidate),
-        _ => candidate,
-    }
+    // The encoder accepts only a fixed list (libopus: 8/12/16/24/48k;
+    // some others have similar lists). Snap to the closest supported
+    // value, which is the candidate itself when the list has it, so we
+    // surface a real output instead of an encoder-open error.
+    codec
+        .supported_samplerates()
+        .and_then(|rates| {
+            rates
+                .iter()
+                .copied()
+                .min_by_key(|rate| (candidate - rate).abs())
+        })
+        .unwrap_or(candidate)
 }
 
 #[allow(clippy::too_many_arguments)]
