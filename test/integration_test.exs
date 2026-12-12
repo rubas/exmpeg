@@ -319,20 +319,34 @@ defmodule Exmpeg.IntegrationTest do
 
   test "concat joins Matroska inputs whose video has B-frames" do
     # Matroska stores no dts, so the first frames of each input come
-    # without one. The muxer guessed it from the previous input's pts and
-    # rejected the join with :io_error.
-    src = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_#{System.unique_integer([:positive])}.mkv")
+    # without one, and at 60 fps its millisecond timestamps step by 16 or
+    # 17 ms. The muxer guessed the missing dts from the previous input's
+    # pts and rejected the join with :io_error. The second file is muxed
+    # to a pipe, so it has no container duration either.
+    {bytes, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc2=s=64x48:r=60:d=3 -c:v libx264 -bf 2 -f matroska pipe:1),
+        env: %{}
+      )
+
+    piped = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_pipe_#{System.unique_integer([:positive])}.mkv")
+    file = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_#{System.unique_integer([:positive])}.mkv")
     out = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_out_#{System.unique_integer([:positive])}.mkv")
-    on_exit(fn -> Enum.each([src, out], &File.rm/1) end)
+    on_exit(fn -> Enum.each([piped, file, out], &File.rm/1) end)
 
-    {_, 0} =
-      System.cmd("ffmpeg", ~w(-v error -y -f lavfi -i testsrc2=s=64x48:r=10:d=1 -c:v libx264 -bf 2 #{src}), env: %{})
+    File.write!(piped, bytes)
+    {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -i #{piped} -c copy #{file}), env: %{})
+    assert {:ok, %MediaInfo{format: %{duration_s: nil}}} = Exmpeg.probe(piped)
 
-    assert {:ok, %{packets_written: 20}} = Exmpeg.concat([src, src], out)
+    for inputs <- [[file, file], [piped, piped]] do
+      assert {:ok, %{packets_written: 360} = stats} = Exmpeg.concat(inputs, out)
+      assert_in_delta stats.duration_s, 6.0, 0.05
 
-    pts = out |> video_packet_pts_times() |> Enum.sort()
-    assert Enum.map(pts, &round(&1 * 10)) == Enum.to_list(0..19)
-    assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
+      pts = video_packet_pts_times(out)
+      assert Enum.map(pts, &round(&1 * 60)) == Enum.to_list(0..359)
+      assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
+    end
   end
 
   test "concat of MPEG-TS segments with non-zero start times joins them from zero like ffmpeg -f concat" do

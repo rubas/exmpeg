@@ -108,11 +108,7 @@ pub(crate) fn concat<P: AsRef<Path>>(
 
     // Cumulative offset per stream, in that stream's output time_base.
     let mut pts_offset: Vec<i64> = vec![0; streams_copied];
-    // Minimum dts the next packet of each stream must hit. Used to
-    // patch over AAC encoder priming (negative pts) and other small
-    // per-frame shifts that would otherwise produce a non-monotonic
-    // dts at input boundaries.
-    let mut next_min_dts: Vec<i64> = vec![i64::MIN / 2; streams_copied];
+    let mut ends = vec![StreamEnd::default(); streams_copied];
     let mut packets_written: u64 = 0;
     let mut total_duration_s: f64 = 0.0;
     // For concat the input duration is unknown up front (we'd need to
@@ -128,7 +124,7 @@ pub(crate) fn concat<P: AsRef<Path>>(
             &mut output,
             &out_time_bases,
             &pts_offset,
-            &mut next_min_dts,
+            &mut ends,
             &mut packets_written,
             &mut cancel,
         )?;
@@ -136,7 +132,7 @@ pub(crate) fn concat<P: AsRef<Path>>(
             &input,
             &out_time_bases,
             &mut pts_offset,
-            &next_min_dts,
+            &ends,
             &mut total_duration_s,
         );
         progress.tick(packets_written, total_duration_s);
@@ -160,12 +156,23 @@ fn open_input(source: &crate::input::InputSource) -> Result<AVFormatContextInput
         .map_err(|e| e.with_detail("path", source.describe()))
 }
 
+/// Where the written packets of a stream end, in its output time_base.
+#[derive(Clone, Copy, Default)]
+struct StreamEnd {
+    /// Dts plus duration of the last packet. The next input's packets
+    /// must decode after it.
+    decode: Option<i64>,
+    /// The latest pts plus duration. The next input starts there when
+    /// its container has no duration.
+    present: Option<i64>,
+}
+
 fn process_input(
     input: &mut AVFormatContextInput,
     output: &mut AVFormatContextOutput,
     out_time_bases: &[ffi::AVRational],
     pts_offset: &[i64],
-    next_min_dts: &mut [i64],
+    ends: &mut [StreamEnd],
     packets_written: &mut u64,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
@@ -184,8 +191,10 @@ fn process_input(
         .iter()
         .map(|&tb| av_rescale_q(start_time, AV_TIME_BASE_Q, tb))
         .collect();
-    // Whether a stream has had a packet in this input.
-    let mut started = vec![false; out_time_bases.len()];
+    // Per stream of this input: how far its packets move to start after
+    // the previous input, and the last dts written.
+    let mut shift: Vec<Option<i64>> = vec![None; out_time_bases.len()];
+    let mut last_dts: Vec<Option<i64>> = vec![None; out_time_bases.len()];
     while let Some(mut packet) = input.read_packet()? {
         cancel.check()?;
         let idx = packet.stream_index as usize;
@@ -209,11 +218,7 @@ fn process_input(
             packet.set_dts(packet.dts + offset);
         }
 
-        let advance = if packet.duration > 0 {
-            packet.duration
-        } else {
-            1
-        };
+        let duration = packet.duration.max(1);
 
         // Matroska stores no dts, so its demuxer leaves the dts of the
         // first frames of a B-frame stream unset. Predict it as the
@@ -222,32 +227,40 @@ fn process_input(
         // Left unset, the muxer guesses from the pts of the previous
         // input and writes a dts that goes backward.
         if packet.dts == ffi::AV_NOPTS_VALUE && packet.pts != ffi::AV_NOPTS_VALUE {
-            let dts = if started[idx] {
-                next_min_dts[idx]
-            } else {
-                packet.pts - i64::from(input.streams()[idx].codecpar().video_delay) * advance
-            };
+            let delay = i64::from(input.streams()[idx].codecpar().video_delay);
+            let dts = last_dts[idx].map_or(packet.pts - delay * duration, |last| last + duration);
             packet.set_dts(dts);
-        }
-        started[idx] = true;
-
-        // Enforce monotonic dts. AAC frames carry an encoder-priming
-        // offset (the first packet has a small negative pts), so a
-        // duration-derived offset isn't enough to push the first
-        // packet of a new input past the last packet of the previous
-        // one. If a packet would go backward, shift both dts and pts
-        // by the deficit; future packets stay aligned because we ratchet
-        // `next_min_dts` forward by the original duration.
-        if packet.dts != ffi::AV_NOPTS_VALUE && packet.dts < next_min_dts[idx] {
-            let shift = next_min_dts[idx] - packet.dts;
-            packet.set_dts(packet.dts + shift);
-            if packet.pts != ffi::AV_NOPTS_VALUE {
-                packet.set_pts(packet.pts + shift);
-            }
         }
 
         if packet.dts != ffi::AV_NOPTS_VALUE {
-            next_min_dts[idx] = packet.dts + advance;
+            // AAC priming (a negative first pts) and the decode delay of
+            // B-frames put the first packet of an input before the end of
+            // the previous input. The whole stream of this input moves by
+            // that deficit, so its frames keep their spacing. Packet
+            // durations are rounded in a coarse time base such as
+            // Matroska's milliseconds, so they can't space the frames.
+            let shift = *shift[idx]
+                .get_or_insert_with(|| ends[idx].decode.map_or(0, |end| (end - packet.dts).max(0)));
+            // A dts that does not increase within an input moves one
+            // tick past the last one.
+            let fix = last_dts[idx].map_or(0, |last| (last + 1 - (packet.dts + shift)).max(0));
+            packet.set_dts(packet.dts + shift + fix);
+            if packet.pts != ffi::AV_NOPTS_VALUE {
+                packet.set_pts(packet.pts + shift + fix);
+            }
+
+            last_dts[idx] = Some(packet.dts);
+            let shown = if packet.pts == ffi::AV_NOPTS_VALUE {
+                packet.dts
+            } else {
+                packet.pts
+            };
+            let end = &mut ends[idx];
+            end.decode = Some(packet.dts + duration);
+            end.present = Some(
+                end.present
+                    .map_or(shown + duration, |p| p.max(shown + duration)),
+            );
         }
         packet.set_stream_index(idx as i32);
 
@@ -268,7 +281,7 @@ fn advance_offsets(
     input: &AVFormatContextInput,
     out_time_bases: &[ffi::AVRational],
     pts_offset: &mut [i64],
-    next_min_dts: &[i64],
+    ends: &[StreamEnd],
     total_duration_s: &mut f64,
 ) {
     let duration_ticks = input.duration; // in AV_TIME_BASE units.
@@ -287,13 +300,11 @@ fn advance_offsets(
     }
 
     // Unknown container duration (mkv/webm from a non-seekable sink:
-    // MediaRecorder, an interrupted capture). `process_input` ratchets
-    // `next_min_dts[idx]` to `dts + packet duration` of the last written
-    // packet, i.e. the absolute output-time end this input reached.
+    // MediaRecorder, an interrupted capture). `process_input` tracks
+    // the presentation end of every stream: its latest pts plus that
+    // packet's duration, the absolute output-time end this input reached.
     // Advance the offset to that end so the next input starts cleanly
-    // after it. Without this the offset stayed put and every packet of
-    // the following input tripped the monotonic-dts ratchet, flattening
-    // its real (VFR) inter-frame gaps to the filled packet duration.
+    // after it.
     //
     // Use one segment end - the latest end across all streams - and
     // advance *every* stream to it, mirroring the known-duration path
@@ -303,13 +314,12 @@ fn advance_offsets(
     // is often a little shorter than video because of encoder padding),
     // so the next input's audio would start before/after its video and
     // the segment boundary would lose A/V sync.
-    let sentinel = i64::MIN / 2;
     let mut segment_end_s = *total_duration_s;
-    for (idx, tb) in out_time_bases.iter().enumerate() {
-        if next_min_dts[idx] > sentinel {
-            let end_s = next_min_dts[idx] as f64 * f64::from(tb.num) / f64::from(tb.den);
-            if end_s > segment_end_s {
-                segment_end_s = end_s;
+    for (end, tb) in ends.iter().zip(out_time_bases) {
+        if let Some(present) = end.present {
+            let present_s = present as f64 * f64::from(tb.num) / f64::from(tb.den);
+            if present_s > segment_end_s {
+                segment_end_s = present_s;
             }
         }
     }
