@@ -341,7 +341,8 @@ defmodule Exmpeg.IntegrationTest do
 
     # Five joins, so a millisecond lost or added per join shows.
     for input <- [file, piped] do
-      assert {:ok, %{packets_written: 1080} = stats} = Exmpeg.concat(List.duplicate(input, 6), out)
+      inputs = List.duplicate(input, 6)
+      assert {:ok, %{packets_written: 1080} = stats} = Exmpeg.concat(inputs, out)
       assert_in_delta stats.duration_s, 18.0, 0.05
 
       pts = video_packet_pts_times(out)
