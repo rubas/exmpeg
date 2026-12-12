@@ -156,12 +156,11 @@ fn open_input(source: &crate::input::InputSource) -> Result<AVFormatContextInput
         .map_err(|e| e.with_detail("path", source.describe()))
 }
 
-/// Where the written packets of a stream end, in its output time_base.
+/// The written packets of a stream so far, in its output time_base.
 #[derive(Clone, Copy, Default)]
 struct StreamEnd {
-    /// Dts plus duration of the last packet. The next input's packets
-    /// must decode after it.
-    decode: Option<i64>,
+    /// The dts of the last packet. The next one must decode after it.
+    dts: Option<i64>,
     /// The latest pts plus duration. The next input starts there when
     /// its container has no duration.
     present: Option<i64>,
@@ -191,10 +190,8 @@ fn process_input(
         .iter()
         .map(|&tb| av_rescale_q(start_time, AV_TIME_BASE_Q, tb))
         .collect();
-    // Per stream of this input: how far its packets move to start after
-    // the previous input, and the last dts written.
-    let mut shift: Vec<Option<i64>> = vec![None; out_time_bases.len()];
-    let mut last_dts: Vec<Option<i64>> = vec![None; out_time_bases.len()];
+    // Whether a stream has had a packet in this input.
+    let mut started = vec![false; out_time_bases.len()];
     while let Some(mut packet) = input.read_packet()? {
         cancel.check()?;
         let idx = packet.stream_index as usize;
@@ -227,36 +224,40 @@ fn process_input(
         // Left unset, the muxer guesses from the pts of the previous
         // input and writes a dts that goes backward.
         if packet.dts == ffi::AV_NOPTS_VALUE && packet.pts != ffi::AV_NOPTS_VALUE {
-            let delay = i64::from(input.streams()[idx].codecpar().video_delay);
-            let dts = last_dts[idx].map_or(packet.pts - delay * duration, |last| last + duration);
+            let dts = match ends[idx].dts {
+                Some(last) if started[idx] => last + duration,
+                _ => {
+                    let delay = i64::from(input.streams()[idx].codecpar().video_delay);
+                    packet.pts - delay * duration
+                }
+            };
             packet.set_dts(dts);
         }
+        started[idx] = true;
 
         if packet.dts != ffi::AV_NOPTS_VALUE {
-            // AAC priming (a negative first pts) and the decode delay of
-            // B-frames put the first packet of an input before the end of
-            // the previous input. The whole stream of this input moves by
-            // that deficit, so its frames keep their spacing. Packet
-            // durations are rounded in a coarse time base such as
-            // Matroska's milliseconds, so they can't space the frames.
-            let shift = *shift[idx]
-                .get_or_insert_with(|| ends[idx].decode.map_or(0, |end| (end - packet.dts).max(0)));
-            // A dts that does not increase within an input moves one
-            // tick past the last one.
-            let fix = last_dts[idx].map_or(0, |last| (last + 1 - (packet.dts + shift)).max(0));
-            packet.set_dts(packet.dts + shift + fix);
-            if packet.pts != ffi::AV_NOPTS_VALUE {
-                packet.set_pts(packet.pts + shift + fix);
+            // At a join, AAC priming (a negative first pts) or the decode
+            // delay of B-frames can put a packet at or before the last
+            // one of the previous input. As the ffmpeg CLI does, move
+            // just that packet one tick past it, with its pts no earlier
+            // than its dts. Shifting the packets after it as well would
+            // add a delay at every join.
+            if let Some(last) = ends[idx].dts
+                && packet.dts <= last
+            {
+                packet.set_dts(last + 1);
+                if packet.pts != ffi::AV_NOPTS_VALUE {
+                    packet.set_pts(packet.pts.max(packet.dts));
+                }
             }
 
-            last_dts[idx] = Some(packet.dts);
             let shown = if packet.pts == ffi::AV_NOPTS_VALUE {
                 packet.dts
             } else {
                 packet.pts
             };
             let end = &mut ends[idx];
-            end.decode = Some(packet.dts + duration);
+            end.dts = Some(packet.dts);
             end.present = Some(
                 end.present
                     .map_or(shown + duration, |p| p.max(shown + duration)),

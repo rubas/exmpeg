@@ -339,12 +339,13 @@ defmodule Exmpeg.IntegrationTest do
     {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -i #{piped} -c copy #{file}), env: %{})
     assert {:ok, %MediaInfo{format: %{duration_s: nil}}} = Exmpeg.probe(piped)
 
-    for inputs <- [[file, file], [piped, piped]] do
-      assert {:ok, %{packets_written: 360} = stats} = Exmpeg.concat(inputs, out)
-      assert_in_delta stats.duration_s, 6.0, 0.05
+    # Five joins, so a millisecond lost or added per join shows.
+    for input <- [file, piped] do
+      assert {:ok, %{packets_written: 1080} = stats} = Exmpeg.concat(List.duplicate(input, 6), out)
+      assert_in_delta stats.duration_s, 18.0, 0.05
 
       pts = video_packet_pts_times(out)
-      assert Enum.map(pts, &round(&1 * 60)) == Enum.to_list(0..359)
+      assert Enum.map(pts, &round(&1 * 60)) == Enum.to_list(0..1079)
       assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
     end
   end
