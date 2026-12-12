@@ -5,8 +5,7 @@
 
 use std::path::Path;
 
-use rsmpeg::avcodec::AVCodecParameters;
-use rsmpeg::avformat::{AVFormatContextOutput, AVOutputFormat};
+use rsmpeg::avformat::{AVFormatContextOutput, AVOutputFormat, AVStream};
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
 use rustler::{Env, NifMap};
@@ -63,6 +62,41 @@ pub(crate) struct RemuxStats {
     pub(crate) streams_copied: u32,
 }
 
+/// Add an output stream that stream-copies `input` and return its index.
+/// Besides the codec parameters it carries the stream's sample aspect
+/// ratio, since Matroska and MP4 derive the display size from it.
+pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStream) -> i32 {
+    // The muxer rejects a stream whose SAR differs from the one in its
+    // codec parameters. The container's SAR wins over the bitstream's,
+    // as in the ffmpeg CLI.
+    let sar = if input.sample_aspect_ratio.num == 0 {
+        input.codecpar().sample_aspect_ratio
+    } else {
+        input.sample_aspect_ratio
+    };
+
+    let mut out_stream = output.new_stream();
+    {
+        let mut codecpar = out_stream.codecpar_mut();
+        codecpar.copy(&input.codecpar());
+        // Let the muxer choose the right fourCC for the output container
+        // (mandatory when crossing container boundaries with the same
+        // codec).
+        ffi_helpers::clear_codec_tag(&mut codecpar);
+        ffi_helpers::set_sample_aspect_ratio(&mut codecpar, sar);
+    }
+    out_stream.set_time_base(input.time_base);
+    out_stream.set_sample_aspect_ratio(sar);
+    // Matroska needs the file name and MIME type tags of an attachment.
+    // Other streams leave their tags behind: in Ogg they would override
+    // the caller's `:tags`, and Matroska track statistics go stale once
+    // a cut or a join changes the packets.
+    if input.codecpar().codec_type == ffi::AVMEDIA_TYPE_ATTACHMENT {
+        out_stream.set_metadata(input.metadata().map(|tags| tags.clone()));
+    }
+    out_stream.index
+}
+
 #[allow(clippy::too_many_lines)] // Setup -> per-stream map -> copy loop is naturally linear.
 pub(crate) fn remux<Q: AsRef<Path>>(
     env: Env<'_>,
@@ -112,18 +146,7 @@ pub(crate) fn remux<Q: AsRef<Path>>(
             continue;
         }
 
-        let mut new_codecpar = AVCodecParameters::new();
-        new_codecpar.copy(&in_codecpar);
-        // Let the muxer choose the right fourCC for the output container
-        // (mandatory when crossing container boundaries with the same
-        // codec).
-        ffi_helpers::clear_codec_tag(&mut new_codecpar);
-
-        let mut out_stream = output.new_stream();
-        out_stream.set_codecpar(new_codecpar);
-        out_stream.set_time_base(in_stream.time_base);
-
-        stream_map.push(Some(out_stream.index));
+        stream_map.push(Some(add_copy_stream(&mut output, in_stream)));
         window_gated
             .push(codec_type == ffi::AVMEDIA_TYPE_AUDIO || codec_type == ffi::AVMEDIA_TYPE_VIDEO);
     }

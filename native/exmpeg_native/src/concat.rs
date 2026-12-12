@@ -30,6 +30,7 @@ use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::progress::ProgressEmitter;
+use crate::remux::add_copy_stream;
 
 const AV_TIME_BASE_Q: ffi::AVRational = ffi::AVRational {
     num: 1,
@@ -90,13 +91,7 @@ pub(crate) fn concat<P: AsRef<Path>>(
     }
 
     for in_stream in first.streams() {
-        let mut new_codecpar = AVCodecParameters::new();
-        new_codecpar.copy(&in_stream.codecpar());
-        ffi_helpers::clear_codec_tag(&mut new_codecpar);
-
-        let mut out_stream = output.new_stream();
-        out_stream.set_codecpar(new_codecpar);
-        out_stream.set_time_base(in_stream.time_base);
+        add_copy_stream(&mut output, in_stream);
     }
     let streams_copied = first.streams().len();
 
