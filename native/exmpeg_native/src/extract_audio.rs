@@ -417,7 +417,7 @@ fn drain_fifo(
         // Monotonic PTS in encoder time_base (1 / sample_rate). Some
         // muxers (WAV) print a warning otherwise.
         frame.set_pts(*samples_written as i64);
-        *samples_written += u64::try_from(take).unwrap_or(0);
+        *samples_written += take as u64;
 
         encoder.send_frame(Some(&frame))?;
         write_drained_packets(encoder, output, out_tb, packets_written)?;

@@ -122,7 +122,7 @@ fn compute_resample_capacity(src_nb_samples: i32, src_rate: i32, dst_rate: i32) 
         return 4096;
     }
     let raw = i64::from(src_nb_samples) * i64::from(dst_rate.max(1)) / i64::from(src_rate.max(1));
-    raw.saturating_add(256).clamp(1, MAX_NB_SAMPLES) as i32
+    (raw + 256).min(MAX_NB_SAMPLES) as i32
 }
 
 #[cfg(test)]

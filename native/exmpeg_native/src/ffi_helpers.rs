@@ -231,9 +231,6 @@ mod tests {
         // lifetime.
         unsafe {
             let metadata = (*output.as_ptr()).metadata;
-            if metadata.is_null() {
-                return None;
-            }
             let entry = rsmpeg::ffi::av_dict_get(metadata, key.as_ptr(), std::ptr::null(), 0);
             if entry.is_null() {
                 return None;
