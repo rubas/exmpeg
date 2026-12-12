@@ -317,6 +317,40 @@ defmodule Exmpeg.IntegrationTest do
     assert Enum.all?(gaps, &(&1 > 0.08 and &1 < 0.13))
   end
 
+  test "concat joins Matroska inputs whose video has B-frames" do
+    # Matroska stores no dts, so the first frames of each input come
+    # without one, and at 60 fps its millisecond timestamps step by 16 or
+    # 17 ms. The muxer guessed the missing dts from the previous input's
+    # pts and rejected the join with :io_error. The second file is muxed
+    # to a pipe, so it has no container duration either.
+    {bytes, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc2=s=64x48:r=60:d=3 -c:v libx264 -bf 2 -f matroska pipe:1),
+        env: %{}
+      )
+
+    piped = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_pipe_#{System.unique_integer([:positive])}.mkv")
+    file = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_#{System.unique_integer([:positive])}.mkv")
+    out = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_out_#{System.unique_integer([:positive])}.mkv")
+    on_exit(fn -> Enum.each([piped, file, out], &File.rm/1) end)
+
+    File.write!(piped, bytes)
+    {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -i #{piped} -c copy #{file}), env: %{})
+    assert {:ok, %MediaInfo{format: %{duration_s: nil}}} = Exmpeg.probe(piped)
+
+    # Five joins, so a millisecond lost or added per join shows.
+    for input <- [file, piped] do
+      inputs = List.duplicate(input, 6)
+      assert {:ok, %{packets_written: 1080} = stats} = Exmpeg.concat(inputs, out)
+      assert_in_delta stats.duration_s, 18.0, 0.05
+
+      pts = video_packet_pts_times(out)
+      assert Enum.map(pts, &round(&1 * 60)) == Enum.to_list(0..1079)
+      assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
+    end
+  end
+
   test "concat of MPEG-TS segments with non-zero start times joins them from zero like ffmpeg -f concat" do
     # `-f segment` MPEG-TS segments keep the running source timestamps:
     # the first starts near 1.6 s and the second near 3.4 s. Kept as is,
