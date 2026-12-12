@@ -865,7 +865,7 @@ defmodule Exmpeg.IntegrationTest do
     on_exit(fn -> Enum.each([src | outs], &File.rm/1) end)
 
     plain = TestFixtures.ensure_video_only_clip!()
-    {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -i #{plain} -c copy -aspect 16:9 #{src}), env: %{})
+    {_, 0} = System.cmd("ffmpeg", ["-v", "error", "-y", "-i", plain] ++ ~w(-c copy -aspect 16:9) ++ [src], env: %{})
 
     assert {:ok, _} = Exmpeg.remux(src, remuxed)
     assert {:ok, _} = Exmpeg.transcode(src, transcoded, video_codec: "copy")
