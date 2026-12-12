@@ -851,6 +851,57 @@ defmodule Exmpeg.IntegrationTest do
     assert video_aspect(setsar) == {"720x576", "2:1", "5:2"}
   end
 
+  test "stream copies keep the container sample aspect ratio" do
+    # The bitstream has square pixels and only the container says 16:9.
+    # A copied stream carried the codec parameters but not the stream
+    # SAR, so every copy came out at 4:3.
+    plain = Path.join(System.tmp_dir!(), "exmpeg_copy_sar_plain_#{System.unique_integer([:positive])}.mp4")
+    src = Path.join(System.tmp_dir!(), "exmpeg_copy_sar_#{System.unique_integer([:positive])}.mp4")
+
+    outs =
+      for name <- ~w(remux.mkv transcode.mp4 concat.mkv),
+          do: Path.join(System.tmp_dir!(), "exmpeg_copy_sar_#{System.unique_integer([:positive])}_#{name}")
+
+    [remuxed, transcoded, joined] = outs
+    on_exit(fn -> Enum.each([plain, src | outs], &File.rm/1) end)
+
+    {_, 0} =
+      System.cmd("ffmpeg", ~w(-v error -y -f lavfi -i testsrc2=s=320x240:r=10:d=1 -c:v libx264 #{plain}), env: %{})
+
+    {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -i #{plain} -c copy -aspect 16:9 #{src}), env: %{})
+
+    assert {:ok, _} = Exmpeg.remux(src, remuxed)
+    assert {:ok, _} = Exmpeg.transcode(src, transcoded, video_codec: "copy")
+    assert {:ok, _} = Exmpeg.concat([src, src], joined)
+
+    for out <- outs, do: assert(video_aspect(out) == {"320x240", "4:3", "16:9"})
+  end
+
+  test "stream copies keep a Matroska attachment" do
+    # The Matroska muxer needs the filename tag of an attachment stream;
+    # without the stream metadata it fails at write_header.
+    font = Path.join(System.tmp_dir!(), "exmpeg_attach_#{System.unique_integer([:positive])}_Caption.ttf")
+    src = Path.join(System.tmp_dir!(), "exmpeg_attach_#{System.unique_integer([:positive])}.mkv")
+    remuxed = Path.join(System.tmp_dir!(), "exmpeg_attach_remux_#{System.unique_integer([:positive])}.mkv")
+    transcoded = Path.join(System.tmp_dir!(), "exmpeg_attach_xc_#{System.unique_integer([:positive])}.mkv")
+    on_exit(fn -> Enum.each([font, src, remuxed, transcoded], &File.rm/1) end)
+
+    File.write!(font, :binary.copy("font", 64))
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -y -f lavfi -i testsrc2=s=64x48:r=10:d=1 -c:v libx264 -attach #{font}) ++
+          ~w(-metadata:s:t filename=Caption.ttf -metadata:s:t mimetype=font/ttf #{src}),
+        env: %{}
+      )
+
+    assert {:ok, _} = Exmpeg.remux(src, remuxed)
+    assert {:ok, _} = Exmpeg.transcode(src, transcoded, video_codec: "libx264")
+
+    for out <- [remuxed, transcoded], do: assert(attachment_filenames(out) == ["Caption.ttf"])
+  end
+
   test "transcode drop options and metadata tags are reflected in the output", %{clip: clip} do
     out = Path.join(System.tmp_dir!(), "exmpeg_xc_tags_#{System.unique_integer([:positive])}.mp4")
     on_exit(fn -> File.rm(out) end)
@@ -1353,6 +1404,18 @@ defmodule Exmpeg.IntegrationTest do
       )
 
     path
+  end
+
+  # Filename tags of a file's attachment streams, read via ffprobe.
+  defp attachment_filenames(path) do
+    {out, 0} =
+      System.cmd(
+        "ffprobe",
+        ~w(-v error -select_streams t -show_entries stream_tags=filename -of csv=p=0 #{path}),
+        env: %{}
+      )
+
+    String.split(out, "\n", trim: true)
   end
 
   # `{"WxH", sar, dar}` of the first video stream, read via ffprobe; the

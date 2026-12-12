@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
+  the stream's sample aspect ratio and tags. Before, a video whose
+  container set the aspect ratio, such as a 4:3 frame shown at 16:9,
+  came out with square pixels, and a Matroska file with an attached
+  font failed with `:unsupported`.
+
 ### Changed
 
 - CI uses OTP 29.2 (was 29.1.3), which fixes GHSA-c27v-55x7-wfvf in

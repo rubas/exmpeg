@@ -87,6 +87,17 @@ pub(crate) fn clear_codec_tag(params: &mut AVCodecParameters) {
     }
 }
 
+/// Set the sample aspect ratio of an `AVCodecParameters`; rsmpeg does
+/// not expose a safe setter for this field.
+pub(crate) fn set_sample_aspect_ratio(params: &mut AVCodecParameters, sar: ffi::AVRational) {
+    // SAFETY: `as_mut_ptr()` returns a unique, valid pointer for the
+    // duration of the `&mut` borrow. `sample_aspect_ratio` is a plain
+    // two-int struct (no allocation, no references).
+    unsafe {
+        (*params.as_mut_ptr()).sample_aspect_ratio = sar;
+    }
+}
+
 /// Append every sample of `frame` to `fifo`. `frame` must already match
 /// the FIFO's sample format and channel count.
 pub(crate) fn write_fifo_frame(fifo: &mut AVAudioFifo, frame: &AVFrame) -> Result<(), RsmpegError> {

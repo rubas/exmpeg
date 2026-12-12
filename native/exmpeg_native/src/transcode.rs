@@ -28,6 +28,7 @@ use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::filter_io;
 use crate::progress::ProgressEmitter;
+use crate::remux::add_copy_stream;
 
 #[derive(Default, NifMap)]
 pub(crate) struct TranscodeOpts {
@@ -216,21 +217,10 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
 
         let pipeline = match reencode(codec_type, opts) {
             None => {
-                let mut new_codecpar = rsmpeg::avcodec::AVCodecParameters::new();
-                new_codecpar.copy(&codecpar);
-                ffi_helpers::clear_codec_tag(&mut new_codecpar);
-
-                let out_idx;
-                {
-                    let mut out_stream = output.new_stream();
-                    out_stream.set_codecpar(new_codecpar);
-                    out_stream.set_time_base(in_tb);
-                    out_idx = out_stream.index;
-                }
                 streams_copied += 1;
                 StreamPipeline::Copy {
                     in_idx,
-                    out_idx,
+                    out_idx: add_copy_stream(&mut output, stream),
                     in_tb,
                 }
             }
