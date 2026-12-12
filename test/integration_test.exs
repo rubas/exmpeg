@@ -317,6 +317,24 @@ defmodule Exmpeg.IntegrationTest do
     assert Enum.all?(gaps, &(&1 > 0.08 and &1 < 0.13))
   end
 
+  test "concat joins Matroska inputs whose video has B-frames" do
+    # Matroska stores no dts, so the first frames of each input come
+    # without one. The muxer guessed it from the previous input's pts and
+    # rejected the join with :io_error.
+    src = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_#{System.unique_integer([:positive])}.mkv")
+    out = Path.join(System.tmp_dir!(), "exmpeg_concat_mkv_out_#{System.unique_integer([:positive])}.mkv")
+    on_exit(fn -> Enum.each([src, out], &File.rm/1) end)
+
+    {_, 0} =
+      System.cmd("ffmpeg", ~w(-v error -y -f lavfi -i testsrc2=s=64x48:r=10:d=1 -c:v libx264 -bf 2 #{src}), env: %{})
+
+    assert {:ok, %{packets_written: 20}} = Exmpeg.concat([src, src], out)
+
+    pts = out |> video_packet_pts_times() |> Enum.sort()
+    assert Enum.map(pts, &round(&1 * 10)) == Enum.to_list(0..19)
+    assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
+  end
+
   test "concat of MPEG-TS segments with non-zero start times joins them from zero like ffmpeg -f concat" do
     # `-f segment` MPEG-TS segments keep the running source timestamps:
     # the first starts near 1.6 s and the second near 3.4 s. Kept as is,
