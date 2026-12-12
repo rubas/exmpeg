@@ -855,7 +855,6 @@ defmodule Exmpeg.IntegrationTest do
     # The bitstream has square pixels and only the container says 16:9.
     # A copied stream carried the codec parameters but not the stream
     # SAR, so every copy came out at 4:3.
-    plain = Path.join(System.tmp_dir!(), "exmpeg_copy_sar_plain_#{System.unique_integer([:positive])}.mp4")
     src = Path.join(System.tmp_dir!(), "exmpeg_copy_sar_#{System.unique_integer([:positive])}.mp4")
 
     outs =
@@ -863,18 +862,16 @@ defmodule Exmpeg.IntegrationTest do
           do: Path.join(System.tmp_dir!(), "exmpeg_copy_sar_#{System.unique_integer([:positive])}_#{name}")
 
     [remuxed, transcoded, joined] = outs
-    on_exit(fn -> Enum.each([plain, src | outs], &File.rm/1) end)
+    on_exit(fn -> Enum.each([src | outs], &File.rm/1) end)
 
-    {_, 0} =
-      System.cmd("ffmpeg", ~w(-v error -y -f lavfi -i testsrc2=s=320x240:r=10:d=1 -c:v libx264 #{plain}), env: %{})
-
+    plain = TestFixtures.ensure_video_only_clip!()
     {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -i #{plain} -c copy -aspect 16:9 #{src}), env: %{})
 
     assert {:ok, _} = Exmpeg.remux(src, remuxed)
     assert {:ok, _} = Exmpeg.transcode(src, transcoded, video_codec: "copy")
     assert {:ok, _} = Exmpeg.concat([src, src], joined)
 
-    for out <- outs, do: assert(video_aspect(out) == {"320x240", "4:3", "16:9"})
+    for out <- outs, do: assert(video_aspect(out) == {"80x60", "4:3", "16:9"})
   end
 
   test "stream copies keep a Matroska attachment" do

@@ -5,10 +5,11 @@
 ### Fixed
 
 - `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
-  the stream's sample aspect ratio and tags. Before, a video whose
-  container set the aspect ratio, such as a 4:3 frame shown at 16:9,
-  came out with square pixels, and a Matroska file with an attached
-  font failed with `:unsupported`.
+  the stream's sample aspect ratio and a Matroska attachment. Before, a
+  video whose container set the aspect ratio, such as a 4:3 frame shown
+  at 16:9, came out with square pixels, and a Matroska file with an
+  attached font failed: `remux/3` with `:unsupported`, `transcode/3`
+  with `:io_error`.
 
 ### Changed
 
