@@ -351,6 +351,29 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  test "concat keeps subtitle lines that start together at one time" do
+    # The muxer takes equal timestamps in a subtitle stream, but every
+    # packet at or before the last one moved a tick past it, so each
+    # further line that started with the others came a millisecond later.
+    out = Path.join(System.tmp_dir!(), "exmpeg_concat_subs_#{System.unique_integer([:positive])}.mkv")
+    on_exit(fn -> File.rm(out) end)
+
+    ass = """
+    [Script Info]
+    ScriptType: v4.00+
+
+    [Events]
+    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    Dialogue: 0,0:00:00.20,0:00:01.00,Default,,0,0,0,,one
+    Dialogue: 0,0:00:00.20,0:00:01.00,Default,,0,0,0,,two
+    Dialogue: 0,0:00:00.20,0:00:01.00,Default,,0,0,0,,three
+    """
+
+    assert {:ok, _} = Exmpeg.concat([{:memory, ass}, {:memory, ass}], out)
+    starts = out |> packet_pts_times("s:0") |> Enum.map(&round(&1 * 1000))
+    assert starts == [200, 200, 200, 1200, 1200, 1200]
+  end
+
   test "concat joins a Matroska video whose first frames have different durations" do
     # The fifth frame shows for 170 ms and the others for 10 ms. Its
     # packet comes second in decode order and without a dts, which was

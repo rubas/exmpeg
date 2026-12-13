@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- `concat/3` keeps subtitle lines that start at the same time
+  together. Before, each further line started a millisecond after the
+  one before it.
 - `concat/3` rejects Matroska inputs whose attachments differ, such as
   the font of their subtitles, with `:invalid_request`. Before, the
   output kept only the first input's attachments, so a later input lost
