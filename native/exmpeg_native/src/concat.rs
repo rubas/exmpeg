@@ -192,6 +192,22 @@ fn process_input(
         .collect();
     // Whether a stream has had a packet in this input.
     let mut started = vec![false; out_time_bases.len()];
+    // How far past the last dts of a stream the next one must be. The
+    // muxer takes an equal dts in a subtitle or data stream, and in every
+    // stream of a muxer that allows it, such as Matroska.
+    let nonstrict = output.oformat().flags & ffi::AVFMT_TS_NONSTRICT as i32 != 0;
+    let dts_step: Vec<i64> = output
+        .streams()
+        .iter()
+        .map(|stream| {
+            let kind = stream.codecpar().codec_type;
+            i64::from(
+                !(nonstrict
+                    || kind == ffi::AVMEDIA_TYPE_SUBTITLE
+                    || kind == ffi::AVMEDIA_TYPE_DATA),
+            )
+        })
+        .collect();
     while let Some(mut packet) = input.read_packet()? {
         cancel.check()?;
         let idx = packet.stream_index as usize;
@@ -239,13 +255,13 @@ fn process_input(
             // At a join, AAC priming (a negative first pts) or the decode
             // delay of B-frames can put a packet at or before the last
             // one of the previous input. As the ffmpeg CLI does, move
-            // just that packet one tick past it, with its pts no earlier
-            // than its dts. Shifting the packets after it as well would
-            // add a delay at every join.
+            // just that packet to the first dts the muxer takes, with its
+            // pts no earlier than its dts. Shifting the packets after it
+            // as well would add a delay at every join.
             if let Some(last) = ends[idx].dts
-                && packet.dts <= last
+                && packet.dts < last + dts_step[idx]
             {
-                packet.set_dts(last + 1);
+                packet.set_dts(last + dts_step[idx]);
                 if packet.pts != ffi::AV_NOPTS_VALUE {
                     packet.set_pts(packet.pts.max(packet.dts));
                 }

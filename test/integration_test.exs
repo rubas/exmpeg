@@ -351,6 +351,45 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  test "concat keeps subtitle lines that start together at one time" do
+    # The muxer takes equal timestamps in a subtitle stream, but every
+    # packet at or before the last one moved a tick past it, so each
+    # further line that started with the others came a millisecond later.
+    dir = Path.join(System.tmp_dir!(), "exmpeg_concat_subs_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    ass = Path.join(dir, "lines.ass")
+    subs = Path.join(dir, "subs.mkv")
+    out = Path.join(dir, "joined.mkv")
+
+    File.write!(ass, """
+    [Script Info]
+    ScriptType: v4.00+
+
+    [V4+ Styles]
+    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+    Style: Default,Arial,10,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,1,1,1,1
+
+    [Events]
+    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    Dialogue: 0,0:00:00.20,0:00:00.60,Default,,0,0,0,,one
+    Dialogue: 0,0:00:00.20,0:00:00.60,Default,,0,0,0,,two
+    Dialogue: 0,0:00:00.20,0:00:00.60,Default,,0,0,0,,three
+    """)
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -y -f lavfi -i testsrc2=s=64x48:r=10:d=1 -i #{ass} -c:v libx264 -c:s copy #{subs}),
+        env: %{}
+      )
+
+    assert {:ok, _} = Exmpeg.concat([subs, subs], out)
+    starts = out |> packet_pts_times("s:0") |> Enum.map(&round(&1 * 1000))
+    assert starts == [200, 200, 200, 1200, 1200, 1200]
+  end
+
   test "concat of MPEG-TS segments with non-zero start times joins them from zero like ffmpeg -f concat" do
     # `-f segment` MPEG-TS segments keep the running source timestamps:
     # the first starts near 1.6 s and the second near 3.4 s. Kept as is,
