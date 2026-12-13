@@ -8,6 +8,10 @@
   the font of their subtitles, with `:invalid_request`. Before, the
   output kept only the first input's attachments, so a later input lost
   its font.
+- `concat/3` rejects video inputs whose sample aspect ratios differ,
+  with `:invalid_request`. Before, the output showed every input at
+  the first input's ratio, so a 4:3 clip after a 16:9 one played
+  stretched.
 - `concat/3` joins Matroska files whose video has B-frames, such as
   libx264 output with default settings. Before, it failed with
   `:io_error`.

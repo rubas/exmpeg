@@ -1168,6 +1168,8 @@ defmodule Exmpeg.IntegrationTest do
     high = fixture.("high.mp4", video.("high"))
     baseline = fixture.("baseline.mp4", video.("baseline"))
     high_cavlc = fixture.("high_cavlc.mp4", video.("high") ++ ~w(-x264-params cabac=0))
+    # The same frames, which the container shows at 16:9 instead of 4:3.
+    high_wide = fixture.("high_wide.mp4", ~w(-i #{high} -c copy -aspect 16:9))
 
     out = Path.join(dir, "joined.wav")
     File.write!(out, "existing")
@@ -1176,7 +1178,8 @@ defmodule Exmpeg.IntegrationTest do
           {[mono_44k, mono_48k], out, "sample_rate"},
           {[mono_48k, stereo_48k], out, "channel_layout"},
           {[high, baseline], Path.join(dir, "joined.mp4"), "profile"},
-          {[high, high_cavlc], Path.join(dir, "joined.mp4"), "extradata"}
+          {[high, high_cavlc], Path.join(dir, "joined.mp4"), "extradata"},
+          {[high, high_wide], Path.join(dir, "joined.mp4"), "sample_aspect_ratio"}
         ] do
       assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"stream" => "0", "field" => ^field}}} =
                Exmpeg.concat(inputs, out)
@@ -1238,8 +1241,9 @@ defmodule Exmpeg.IntegrationTest do
     stereo = fixture.("stereo.mov", sine)
 
     # A TS cut inside a 10 s GOP leaves no SPS in the second part's probe
-    # window, so its profile, size, and pixel format stay unset.
-    long = fixture.("long.ts", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=10 -c:v libx264 -g 100))
+    # window, so its profile, size, pixel format, and aspect ratio stay
+    # unset.
+    long = fixture.("long.ts", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=10 -vf setsar=4/3 -c:v libx264 -g 100))
     bytes = File.read!(long)
     cut = 188 * div(byte_size(bytes), 376)
     part_a = Path.join(dir, "part_a.ts")
