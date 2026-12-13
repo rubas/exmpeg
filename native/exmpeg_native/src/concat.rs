@@ -21,7 +21,7 @@ use std::path::Path;
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat, AVStream};
-use rsmpeg::avutil::{av_cmp_q, av_rescale_q, get_pix_fmt_name, get_sample_fmt_name, ra};
+use rsmpeg::avutil::{av_cmp_q, av_rescale_q, get_pix_fmt_name, get_sample_fmt_name};
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
 use rustler::{Env, NifMap};
@@ -351,9 +351,7 @@ fn assert_layout_matches(
         .with_detail("got", input.streams().len().to_string()));
     }
     for (idx, (a, b)) in first.streams().iter().zip(input.streams()).enumerate() {
-        let mismatch = codecpar_mismatch(&a.codecpar(), &b.codecpar())
-            .or_else(|| sample_aspect_ratio_mismatch(a, b));
-        if let Some((field, expected, got)) = mismatch {
+        if let Some((field, expected, got)) = stream_mismatch(a, b) {
             return Err(NativeError::new(
                 "invalid_request",
                 format!("input stream {field} does not match the first input"),
@@ -368,38 +366,18 @@ fn assert_layout_matches(
     Ok(())
 }
 
-/// The pixel shapes of two video streams that differ, as
-/// `("sample_aspect_ratio", expected, got)`. The output carries the first
-/// input's ratio, so a later input with another one would play
-/// stretched. An unset ratio means square pixels.
-fn sample_aspect_ratio_mismatch(
-    expected: &AVStream,
-    got: &AVStream,
-) -> Option<(&'static str, String, String)> {
-    let sar = |stream: &AVStream| match copy_sample_aspect_ratio(stream) {
-        ffi::AVRational { num: 0, .. } => ra(1, 1),
-        sar => sar,
-    };
-    let (e, g) = (sar(expected), sar(got));
-    (expected.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO && av_cmp_q(e, g) != 0).then(|| {
-        (
-            "sample_aspect_ratio",
-            format!("{}:{}", e.num, e.den),
-            format!("{}:{}", g.num, g.den),
-        )
-    })
-}
-
-/// The first codec parameter in which `got` differs from `expected`, as
-/// `(field, expected, got)`. Packets are rescaled to the output time
+/// The first parameter in which the stream `got` differs from `expected`,
+/// as `(field, expected, got)`. Packets are rescaled to the output time
 /// base, but their payloads are copied as they are, so every parameter a
 /// decoder reads from the header must match. A parameter the probe left
-/// unset (unknown profile, zero size or rate, no format, no channels) is
-/// not compared, as `ffmpeg -f concat` joins such inputs.
-fn codecpar_mismatch(
-    expected: &AVCodecParameters,
-    got: &AVCodecParameters,
+/// unset (unknown profile, zero size, rate, or aspect ratio, no format, no
+/// channels) is not compared, as `ffmpeg -f concat` joins such inputs.
+fn stream_mismatch(
+    expected_stream: &AVStream,
+    got_stream: &AVStream,
 ) -> Option<(&'static str, String, String)> {
+    let (expected_par, got_par) = (expected_stream.codecpar(), got_stream.codecpar());
+    let (expected, got): (&AVCodecParameters, &AVCodecParameters) = (&expected_par, &got_par);
     let known = |e: i32, g: i32, unset: i32| e != unset && g != unset && e != g;
     let int = |field, e: i32, g: i32, unset| {
         known(e, g, unset).then(|| (field, e.to_string(), g.to_string()))
@@ -414,6 +392,13 @@ fn codecpar_mismatch(
             .describe()
             .map_or_else(|_| String::new(), |c| c.to_string_lossy().into_owned())
     };
+    // The output shows every input at the first input's ratio, so a later
+    // input with another one would play stretched.
+    let (e_sar, g_sar) = (
+        copy_sample_aspect_ratio(expected_stream),
+        copy_sample_aspect_ratio(got_stream),
+    );
+    let ratio = |sar: ffi::AVRational| format!("{}:{}", sar.num, sar.den);
     let (e_layout, g_layout) = (&expected.ch_layout, &got.ch_layout);
     // A layout with unspecified order (a plain WAVEFORMATEX header) carries
     // only a channel count, so it matches any layout with that count.
@@ -472,6 +457,10 @@ fn codecpar_mismatch(
                         got.format,
                         get_pix_fmt_name,
                     )
+                })
+                .or_else(|| {
+                    (e_sar.num != 0 && g_sar.num != 0 && av_cmp_q(e_sar, g_sar) != 0)
+                        .then(|| ("sample_aspect_ratio", ratio(e_sar), ratio(g_sar)))
                 })
                 .or_else(|| {
                     (config_records && e_extra != g_extra).then(|| {

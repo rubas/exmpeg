@@ -1206,8 +1206,9 @@ defmodule Exmpeg.IntegrationTest do
     stereo = fixture.("stereo.mov", sine)
 
     # A TS cut inside a 10 s GOP leaves no SPS in the second part's probe
-    # window, so its profile, size, and pixel format stay unset.
-    long = fixture.("long.ts", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=10 -c:v libx264 -g 100))
+    # window, so its profile, size, pixel format, and aspect ratio stay
+    # unset.
+    long = fixture.("long.ts", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=10 -vf setsar=4/3 -c:v libx264 -g 100))
     bytes = File.read!(long)
     cut = 188 * div(byte_size(bytes), 376)
     part_a = Path.join(dir, "part_a.ts")
