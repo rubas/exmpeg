@@ -11,15 +11,16 @@
 //! All inputs must share the same stream layout (same number of streams,
 //! same codec id per stream index) and the same codec parameters: the
 //! same profile per stream, sample rate, sample format, and channel
-//! layout per audio stream, and size, pixel format, and H.264 or HEVC
-//! parameter sets per video stream. A parameter that the probe left
-//! unset is not compared. Mismatches return `:invalid_request`.
+//! layout per audio stream, size, pixel format, and H.264 or HEVC
+//! parameter sets per video stream, and the data of each attachment. A
+//! parameter that the probe left unset is not compared. Mismatches return
+//! `:invalid_request`.
 
 use std::ffi::CStr;
 use std::path::Path;
 
 use rsmpeg::avcodec::AVCodecParameters;
-use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat};
+use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat, AVStream};
 use rsmpeg::avutil::{av_rescale_q, get_pix_fmt_name, get_sample_fmt_name};
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
@@ -350,7 +351,9 @@ fn assert_layout_matches(
         .with_detail("got", input.streams().len().to_string()));
     }
     for (idx, (a, b)) in first.streams().iter().zip(input.streams()).enumerate() {
-        if let Some((field, expected, got)) = codecpar_mismatch(&a.codecpar(), &b.codecpar()) {
+        let mismatch =
+            codecpar_mismatch(&a.codecpar(), &b.codecpar()).or_else(|| attachment_mismatch(a, b));
+        if let Some((field, expected, got)) = mismatch {
             return Err(NativeError::new(
                 "invalid_request",
                 format!("input stream {field} does not match the first input"),
@@ -363,6 +366,28 @@ fn assert_layout_matches(
         }
     }
     Ok(())
+}
+
+/// The file names of two attachments whose data differ, as
+/// `("attachment", expected, got)`. Stream copy writes only the first
+/// input's attachments, such as the fonts of its subtitles, so a later
+/// input with another font would lose it.
+fn attachment_mismatch(
+    expected: &AVStream,
+    got: &AVStream,
+) -> Option<(&'static str, String, String)> {
+    let filename = |stream: &AVStream| {
+        stream
+            .metadata()
+            .and_then(|tags| {
+                tags.get(c"filename", None, 0)
+                    .map(|tag| tag.value().to_string_lossy().into_owned())
+            })
+            .unwrap_or_default()
+    };
+    (expected.codecpar().codec_type == ffi::AVMEDIA_TYPE_ATTACHMENT
+        && ffi_helpers::extradata(&expected.codecpar()) != ffi_helpers::extradata(&got.codecpar()))
+    .then(|| ("attachment", filename(expected), filename(got)))
 }
 
 /// The first codec parameter in which `got` differs from `expected`, as
