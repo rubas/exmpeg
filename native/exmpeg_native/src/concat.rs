@@ -11,15 +11,16 @@
 //! All inputs must share the same stream layout (same number of streams,
 //! same codec id per stream index) and the same codec parameters: the
 //! same profile per stream, sample rate, sample format, and channel
-//! layout per audio stream, and size, pixel format, and H.264 or HEVC
-//! parameter sets per video stream. A parameter that the probe left
-//! unset is not compared. Mismatches return `:invalid_request`.
+//! layout per audio stream, size, pixel format, and H.264 or HEVC
+//! parameter sets per video stream, and the data of each attachment. A
+//! parameter that the probe left unset is not compared. Mismatches return
+//! `:invalid_request`.
 
 use std::ffi::CStr;
 use std::path::Path;
 
 use rsmpeg::avcodec::AVCodecParameters;
-use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat};
+use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat, AVStream};
 use rsmpeg::avutil::{av_rescale_q, get_pix_fmt_name, get_sample_fmt_name};
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
@@ -350,7 +351,7 @@ fn assert_layout_matches(
         .with_detail("got", input.streams().len().to_string()));
     }
     for (idx, (a, b)) in first.streams().iter().zip(input.streams()).enumerate() {
-        if let Some((field, expected, got)) = codecpar_mismatch(&a.codecpar(), &b.codecpar()) {
+        if let Some((field, expected, got)) = stream_mismatch(a, b) {
             return Err(NativeError::new(
                 "invalid_request",
                 format!("input stream {field} does not match the first input"),
@@ -365,16 +366,18 @@ fn assert_layout_matches(
     Ok(())
 }
 
-/// The first codec parameter in which `got` differs from `expected`, as
-/// `(field, expected, got)`. Packets are rescaled to the output time
+/// The first parameter in which the stream `got` differs from `expected`,
+/// as `(field, expected, got)`. Packets are rescaled to the output time
 /// base, but their payloads are copied as they are, so every parameter a
 /// decoder reads from the header must match. A parameter the probe left
 /// unset (unknown profile, zero size or rate, no format, no channels) is
 /// not compared, as `ffmpeg -f concat` joins such inputs.
-fn codecpar_mismatch(
-    expected: &AVCodecParameters,
-    got: &AVCodecParameters,
+fn stream_mismatch(
+    expected_stream: &AVStream,
+    got_stream: &AVStream,
 ) -> Option<(&'static str, String, String)> {
+    let (expected_par, got_par) = (expected_stream.codecpar(), got_stream.codecpar());
+    let (expected, got): (&AVCodecParameters, &AVCodecParameters) = (&expected_par, &got_par);
     let known = |e: i32, g: i32, unset: i32| e != unset && g != unset && e != g;
     let int = |field, e: i32, g: i32, unset| {
         known(e, g, unset).then(|| (field, e.to_string(), g.to_string()))
@@ -388,6 +391,15 @@ fn codecpar_mismatch(
         p.ch_layout()
             .describe()
             .map_or_else(|_| String::new(), |c| c.to_string_lossy().into_owned())
+    };
+    let filename = |stream: &AVStream| {
+        stream
+            .metadata()
+            .and_then(|tags| {
+                tags.get(c"filename", None, 0)
+                    .map(|tag| tag.value().to_string_lossy().into_owned())
+            })
+            .unwrap_or_default()
     };
     let (e_layout, g_layout) = (&expected.ch_layout, &got.ch_layout);
     // A layout with unspecified order (a plain WAVEFORMATEX header) carries
@@ -457,6 +469,16 @@ fn codecpar_mismatch(
                         )
                     })
                 }),
+            // Stream copy writes only the first input's attachments, such
+            // as the fonts of its subtitles, so a later input with another
+            // font would lose it.
+            ffi::AVMEDIA_TYPE_ATTACHMENT => (e_extra != g_extra).then(|| {
+                (
+                    "attachment",
+                    filename(expected_stream),
+                    filename(got_stream),
+                )
+            }),
             _ => None,
         })
 }

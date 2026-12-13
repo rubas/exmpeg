@@ -4,9 +4,14 @@
 
 ### Fixed
 
+- `concat/3` rejects Matroska inputs whose attachments differ, such as
+  the font of their subtitles, with `:invalid_request`. Before, the
+  output kept only the first input's attachments, so a later input lost
+  its font.
 - `concat/3` joins Matroska files whose video has B-frames, such as
   libx264 output with default settings. Before, it failed with
-  `:io_error`.- `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
+  `:io_error`.
+- `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
   the stream's sample aspect ratio and a Matroska attachment. Before, a
   video whose container set the aspect ratio, such as a 4:3 frame shown
   at 16:9, came out with square pixels, and a Matroska file with an

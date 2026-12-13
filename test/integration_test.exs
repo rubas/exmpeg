@@ -1185,6 +1185,41 @@ defmodule Exmpeg.IntegrationTest do
     assert File.read!(out) == "existing"
   end
 
+  test "concat rejects Matroska inputs whose attachments differ" do
+    # Stream copy writes only the first input's attachments, so a second
+    # input with another font joined without an error and lost its font.
+    dir = Path.join(System.tmp_dir!(), "exmpeg_concat_fonts_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    [a, b] =
+      for name <- ~w(A.ttf B.ttf) do
+        font = Path.join(dir, name)
+        File.write!(font, :binary.copy(name, 64))
+        path = Path.join(dir, name <> ".mkv")
+
+        {_, 0} =
+          System.cmd(
+            "ffmpeg",
+            ~w(-v error -y -f lavfi -i testsrc2=s=64x48:r=10:d=1 -c:v libx264 -attach #{font}) ++
+              ~w(-metadata:s:t filename=#{name} -metadata:s:t mimetype=font/ttf #{path}),
+            env: %{}
+          )
+
+        path
+      end
+
+    out = Path.join(dir, "joined.mkv")
+    assert {:ok, _} = Exmpeg.concat([a, a], out)
+    assert attachment_filenames(out) == ["A.ttf"]
+
+    assert {:error,
+            %Exmpeg.Error{
+              reason: :invalid_request,
+              details: %{"stream" => "1", "field" => "attachment", "expected" => "A.ttf", "got" => "B.ttf"}
+            }} = Exmpeg.concat([a, b], out)
+  end
+
   test "concat joins inputs whose layout order or unprobed parameters are the only difference" do
     dir = Path.join(System.tmp_dir!(), "exmpeg_concat_unknown_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

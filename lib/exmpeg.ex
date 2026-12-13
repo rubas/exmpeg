@@ -386,8 +386,9 @@ defmodule Exmpeg do
   Every input must share the same stream layout (same number of streams
   and same codec id per stream index) and the same codec parameters: the
   same profile per stream, sample rate, sample format, and channel layout
-  per audio stream, and size, pixel format, and MP4-style H.264 or HEVC
-  parameter sets per video stream. A parameter that the probe could not
+  per audio stream, size, pixel format, and MP4-style H.264 or HEVC
+  parameter sets per video stream, and the data of each attachment, such
+  as a font of a Matroska file. A parameter that the probe could not
   read is not compared. Every input is checked before the first packet
   is written. A mismatch returns `{:error, %Error{reason: :invalid_request}}`
   whose details name the `"field"`, and the `"stream"` index for a
