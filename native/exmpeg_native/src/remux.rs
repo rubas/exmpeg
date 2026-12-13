@@ -62,18 +62,23 @@ pub(crate) struct RemuxStats {
     pub(crate) streams_copied: u32,
 }
 
+/// The sample aspect ratio that a stream copy of `input` carries. The
+/// container's ratio wins over the bitstream's, as in the ffmpeg CLI.
+pub(crate) fn copy_sample_aspect_ratio(input: &AVStream) -> ffi::AVRational {
+    if input.sample_aspect_ratio.num == 0 {
+        input.codecpar().sample_aspect_ratio
+    } else {
+        input.sample_aspect_ratio
+    }
+}
+
 /// Add an output stream that stream-copies `input` and return its index.
 /// Besides the codec parameters it carries the stream's sample aspect
 /// ratio, since Matroska and MP4 derive the display size from it.
 pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStream) -> i32 {
     // The muxer rejects a stream whose SAR differs from the one in its
-    // codec parameters. The container's SAR wins over the bitstream's,
-    // as in the ffmpeg CLI.
-    let sar = if input.sample_aspect_ratio.num == 0 {
-        input.codecpar().sample_aspect_ratio
-    } else {
-        input.sample_aspect_ratio
-    };
+    // codec parameters.
+    let sar = copy_sample_aspect_ratio(input);
 
     let mut out_stream = output.new_stream();
     {
