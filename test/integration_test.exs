@@ -1168,6 +1168,8 @@ defmodule Exmpeg.IntegrationTest do
     high = fixture.("high.mp4", video.("high"))
     baseline = fixture.("baseline.mp4", video.("baseline"))
     high_cavlc = fixture.("high_cavlc.mp4", video.("high") ++ ~w(-x264-params cabac=0))
+    # The same frames, which the container shows at 16:9 instead of 4:3.
+    high_wide = fixture.("high_wide.mp4", ~w(-i #{high} -c copy -aspect 16:9))
 
     out = Path.join(dir, "joined.wav")
     File.write!(out, "existing")
@@ -1176,7 +1178,8 @@ defmodule Exmpeg.IntegrationTest do
           {[mono_44k, mono_48k], out, "sample_rate"},
           {[mono_48k, stereo_48k], out, "channel_layout"},
           {[high, baseline], Path.join(dir, "joined.mp4"), "profile"},
-          {[high, high_cavlc], Path.join(dir, "joined.mp4"), "extradata"}
+          {[high, high_cavlc], Path.join(dir, "joined.mp4"), "extradata"},
+          {[high, high_wide], Path.join(dir, "joined.mp4"), "sample_aspect_ratio"}
         ] do
       assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"stream" => "0", "field" => ^field}}} =
                Exmpeg.concat(inputs, out)

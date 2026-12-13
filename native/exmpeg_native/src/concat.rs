@@ -11,16 +11,17 @@
 //! All inputs must share the same stream layout (same number of streams,
 //! same codec id per stream index) and the same codec parameters: the
 //! same profile per stream, sample rate, sample format, and channel
-//! layout per audio stream, and size, pixel format, and H.264 or HEVC
-//! parameter sets per video stream. A parameter that the probe left
-//! unset is not compared. Mismatches return `:invalid_request`.
+//! layout per audio stream, and size, pixel format, sample aspect ratio,
+//! and H.264 or HEVC parameter sets per video stream. A parameter that
+//! the probe left unset is not compared. Mismatches return
+//! `:invalid_request`.
 
 use std::ffi::CStr;
 use std::path::Path;
 
 use rsmpeg::avcodec::AVCodecParameters;
-use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat};
-use rsmpeg::avutil::{av_rescale_q, get_pix_fmt_name, get_sample_fmt_name};
+use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat, AVStream};
+use rsmpeg::avutil::{av_cmp_q, av_rescale_q, get_pix_fmt_name, get_sample_fmt_name, ra};
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
 use rustler::{Env, NifMap};
@@ -30,7 +31,7 @@ use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::progress::ProgressEmitter;
-use crate::remux::add_copy_stream;
+use crate::remux::{add_copy_stream, copy_sample_aspect_ratio};
 
 const AV_TIME_BASE_Q: ffi::AVRational = ffi::AVRational {
     num: 1,
@@ -350,7 +351,9 @@ fn assert_layout_matches(
         .with_detail("got", input.streams().len().to_string()));
     }
     for (idx, (a, b)) in first.streams().iter().zip(input.streams()).enumerate() {
-        if let Some((field, expected, got)) = codecpar_mismatch(&a.codecpar(), &b.codecpar()) {
+        let mismatch = codecpar_mismatch(&a.codecpar(), &b.codecpar())
+            .or_else(|| sample_aspect_ratio_mismatch(a, b));
+        if let Some((field, expected, got)) = mismatch {
             return Err(NativeError::new(
                 "invalid_request",
                 format!("input stream {field} does not match the first input"),
@@ -363,6 +366,28 @@ fn assert_layout_matches(
         }
     }
     Ok(())
+}
+
+/// The pixel shapes of two video streams that differ, as
+/// `("sample_aspect_ratio", expected, got)`. The output carries the first
+/// input's ratio, so a later input with another one would play
+/// stretched. An unset ratio means square pixels.
+fn sample_aspect_ratio_mismatch(
+    expected: &AVStream,
+    got: &AVStream,
+) -> Option<(&'static str, String, String)> {
+    let sar = |stream: &AVStream| match copy_sample_aspect_ratio(stream) {
+        ffi::AVRational { num: 0, .. } => ra(1, 1),
+        sar => sar,
+    };
+    let (e, g) = (sar(expected), sar(got));
+    (expected.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO && av_cmp_q(e, g) != 0).then(|| {
+        (
+            "sample_aspect_ratio",
+            format!("{}:{}", e.num, e.den),
+            format!("{}:{}", g.num, g.den),
+        )
+    })
 }
 
 /// The first codec parameter in which `got` differs from `expected`, as
