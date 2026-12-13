@@ -11,9 +11,10 @@
 //! All inputs must share the same stream layout (same number of streams,
 //! same codec id per stream index) and the same codec parameters: the
 //! same profile per stream, sample rate, sample format, and channel
-//! layout per audio stream, and size, pixel format, sample aspect ratio,
-//! and H.264 or HEVC parameter sets per video stream. A parameter that
-//! the probe left unset is not compared. Mismatches return
+//! layout per audio stream, size, pixel format, sample aspect ratio, and
+//! H.264 or HEVC parameter sets per video stream, and the data of each
+//! attachment. A parameter that the probe left unset is not compared.
+//! Mismatches return
 //! `:invalid_request`.
 
 use std::ffi::CStr;
@@ -471,6 +472,27 @@ fn stream_mismatch(
                         )
                     })
                 }),
+            // Stream copy writes only the first input's attachments, such
+            // as the fonts of its subtitles, so a later input with another
+            // font would lose it.
+            ffi::AVMEDIA_TYPE_ATTACHMENT => (e_extra != g_extra).then(|| {
+                (
+                    "attachment",
+                    filename(expected_stream),
+                    filename(got_stream),
+                )
+            }),
             _ => None,
         })
+}
+
+/// The file name tag of an attachment stream, empty when it has none.
+fn filename(stream: &AVStream) -> String {
+    stream
+        .metadata()
+        .and_then(|tags| {
+            tags.get(c"filename", None, 0)
+                .map(|tag| tag.value().to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
 }
