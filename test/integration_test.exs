@@ -374,6 +374,36 @@ defmodule Exmpeg.IntegrationTest do
     assert starts == [200, 200, 200, 1200, 1200, 1200]
   end
 
+  test "concat joins a Matroska video whose first frames have different durations" do
+    # The fifth frame shows for 170 ms and the others for 10 ms. Its
+    # packet comes second in decode order and without a dts, which was
+    # predicted from its own duration instead of the duration of the frame
+    # before it. That put the dts past its pts, and the muxer rejected the
+    # join with :io_error.
+    dir = Path.join(System.tmp_dir!(), "exmpeg_concat_vfr_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    vfr = Path.join(dir, "vfr.mkv")
+    out = Path.join(dir, "joined.mkv")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w[-v error -y -f lavfi -i testsrc2=s=64x48:r=100:d=1 -vf select='not(between(n,5,20))'] ++
+          ~w(-fps_mode passthrough -c:v libx264 -x264-params bframes=3:b-adapt=0) ++
+          ~w[-bsf:v setts=pts=PTS:dts=DTS:duration='if(eq(N,1),0.17/TB,DURATION)' #{vfr}],
+        env: %{}
+      )
+
+    assert {:ok, %{packets_written: 168}} = Exmpeg.concat([vfr, vfr], out)
+
+    ms = fn path -> path |> video_packet_pts_times() |> Enum.map(&round(&1 * 1000)) end
+    pts = ms.(vfr)
+    assert ms.(out) == pts ++ Enum.map(pts, &(&1 + 1000))
+    assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
+  end
+
   test "concat of MPEG-TS segments with non-zero start times joins them from zero like ffmpeg -f concat" do
     # `-f segment` MPEG-TS segments keep the running source timestamps:
     # the first starts near 1.6 s and the second near 3.4 s. Kept as is,
@@ -1191,6 +1221,8 @@ defmodule Exmpeg.IntegrationTest do
     high = fixture.("high.mp4", video.("high"))
     baseline = fixture.("baseline.mp4", video.("baseline"))
     high_cavlc = fixture.("high_cavlc.mp4", video.("high") ++ ~w(-x264-params cabac=0))
+    # The same frames, which the container shows at 16:9 instead of 4:3.
+    high_wide = fixture.("high_wide.mp4", ~w(-i #{high} -c copy -aspect 16:9))
 
     out = Path.join(dir, "joined.wav")
     File.write!(out, "existing")
@@ -1199,13 +1231,49 @@ defmodule Exmpeg.IntegrationTest do
           {[mono_44k, mono_48k], out, "sample_rate"},
           {[mono_48k, stereo_48k], out, "channel_layout"},
           {[high, baseline], Path.join(dir, "joined.mp4"), "profile"},
-          {[high, high_cavlc], Path.join(dir, "joined.mp4"), "extradata"}
+          {[high, high_cavlc], Path.join(dir, "joined.mp4"), "extradata"},
+          {[high, high_wide], Path.join(dir, "joined.mp4"), "sample_aspect_ratio"}
         ] do
       assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"stream" => "0", "field" => ^field}}} =
                Exmpeg.concat(inputs, out)
     end
 
     assert File.read!(out) == "existing"
+  end
+
+  test "concat rejects Matroska inputs whose attachments differ" do
+    # Stream copy writes only the first input's attachments, so a second
+    # input with another font joined without an error and lost its font.
+    dir = Path.join(System.tmp_dir!(), "exmpeg_concat_fonts_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    [a, b] =
+      for name <- ~w(A.ttf B.ttf) do
+        font = Path.join(dir, name)
+        File.write!(font, :binary.copy(name, 64))
+        path = Path.join(dir, name <> ".mkv")
+
+        {_, 0} =
+          System.cmd(
+            "ffmpeg",
+            ~w(-v error -y -f lavfi -i testsrc2=s=64x48:r=10:d=1 -c:v libx264 -attach #{font}) ++
+              ~w(-metadata:s:t filename=#{name} -metadata:s:t mimetype=font/ttf #{path}),
+            env: %{}
+          )
+
+        path
+      end
+
+    out = Path.join(dir, "joined.mkv")
+    assert {:ok, _} = Exmpeg.concat([a, a], out)
+    assert attachment_filenames(out) == ["A.ttf"]
+
+    assert {:error,
+            %Exmpeg.Error{
+              reason: :invalid_request,
+              details: %{"stream" => "1", "field" => "attachment", "expected" => "A.ttf", "got" => "B.ttf"}
+            }} = Exmpeg.concat([a, b], out)
   end
 
   test "concat joins inputs whose layout order or unprobed parameters are the only difference" do
@@ -1226,8 +1294,9 @@ defmodule Exmpeg.IntegrationTest do
     stereo = fixture.("stereo.mov", sine)
 
     # A TS cut inside a 10 s GOP leaves no SPS in the second part's probe
-    # window, so its profile, size, and pixel format stay unset.
-    long = fixture.("long.ts", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=10 -c:v libx264 -g 100))
+    # window, so its profile, size, pixel format, and aspect ratio stay
+    # unset.
+    long = fixture.("long.ts", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=10 -vf setsar=4/3 -c:v libx264 -g 100))
     bytes = File.read!(long)
     cut = 188 * div(byte_size(bytes), 376)
     part_a = Path.join(dir, "part_a.ts")

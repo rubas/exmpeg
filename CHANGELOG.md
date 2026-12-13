@@ -7,9 +7,17 @@
 - `concat/3` keeps subtitle lines that start at the same time
   together. Before, each further line started a millisecond after the
   one before it.
+- `concat/3` rejects Matroska inputs whose attachments differ, such as
+  the font of their subtitles, with `:invalid_request`. Before, the
+  output kept only the first input's attachments, so a later input lost
+  its font.
+- `concat/3` rejects video inputs whose sample aspect ratios differ,
+  with `:invalid_request`. Before, the output showed every input at
+  the first input's ratio, so a 4:3 clip after a 16:9 one played
+  stretched.
 - `concat/3` joins Matroska files whose video has B-frames, such as
-  libx264 output with default settings. Before, it failed with
-  `:io_error`.
+  libx264 output with default settings, also when the durations of its
+  first frames differ. Before, it failed with `:io_error`.
 - `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
   the stream's sample aspect ratio and a Matroska attachment. Before, a
   video whose container set the aspect ratio, such as a 4:3 frame shown
