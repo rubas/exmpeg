@@ -5,8 +5,9 @@
 ### Fixed
 
 - `concat/3` joins Matroska files whose video has B-frames, such as
-  libx264 output with default settings. Before, it failed with
-  `:io_error`.- `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
+  libx264 output with default settings, also when the durations of its
+  first frames differ. Before, it failed with `:io_error`.
+- `remux/3`, `concat/3`, and the copied streams of `transcode/3` keep
   the stream's sample aspect ratio and a Matroska attachment. Before, a
   video whose container set the aspect ratio, such as a 4:3 frame shown
   at 16:9, came out with square pixels, and a Matroska file with an

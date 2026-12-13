@@ -190,8 +190,9 @@ fn process_input(
         .iter()
         .map(|&tb| av_rescale_q(start_time, AV_TIME_BASE_Q, tb))
         .collect();
-    // Whether a stream has had a packet in this input.
-    let mut started = vec![false; out_time_bases.len()];
+    // The dts each stream's next packet decodes at in this input: the
+    // last dts plus that packet's duration. None before its first packet.
+    let mut next_dts: Vec<Option<i64>> = vec![None; out_time_bases.len()];
     while let Some(mut packet) = input.read_packet()? {
         cancel.check()?;
         let idx = packet.stream_index as usize;
@@ -220,20 +221,17 @@ fn process_input(
         // Matroska stores no dts, so its demuxer leaves the dts of the
         // first frames of a B-frame stream unset. Predict it as the
         // ffmpeg CLI does: the first frame decodes `video_delay` frames
-        // before it shows, and each later one a frame after the last.
-        // Left unset, the muxer guesses from the pts of the previous
-        // input and writes a dts that goes backward.
+        // before it shows, and each later one at the dts plus the
+        // duration of the frame before it. Left unset, the muxer guesses
+        // from the pts of the previous input and writes a dts that goes
+        // backward.
         if packet.dts == ffi::AV_NOPTS_VALUE && packet.pts != ffi::AV_NOPTS_VALUE {
-            let dts = match ends[idx].dts {
-                Some(last) if started[idx] => last + duration,
-                _ => {
-                    let delay = i64::from(input.streams()[idx].codecpar().video_delay);
-                    packet.pts - delay * duration
-                }
-            };
+            let dts = next_dts[idx].unwrap_or_else(|| {
+                let delay = i64::from(input.streams()[idx].codecpar().video_delay);
+                packet.pts - delay * duration
+            });
             packet.set_dts(dts);
         }
-        started[idx] = true;
 
         if packet.dts != ffi::AV_NOPTS_VALUE {
             // At a join, AAC priming (a negative first pts) or the decode
@@ -256,6 +254,7 @@ fn process_input(
             } else {
                 packet.pts
             };
+            next_dts[idx] = Some(packet.dts + duration);
             let end = &mut ends[idx];
             end.dts = Some(packet.dts);
             end.present = Some(

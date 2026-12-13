@@ -351,6 +351,36 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  test "concat joins a Matroska video whose first frames have different durations" do
+    # The fifth frame shows for 170 ms and the others for 10 ms. Its
+    # packet comes second in decode order and without a dts, which was
+    # predicted from its own duration instead of the duration of the frame
+    # before it. That put the dts past its pts, and the muxer rejected the
+    # join with :io_error.
+    dir = Path.join(System.tmp_dir!(), "exmpeg_concat_vfr_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    vfr = Path.join(dir, "vfr.mkv")
+    out = Path.join(dir, "joined.mkv")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w[-v error -y -f lavfi -i testsrc2=s=64x48:r=100:d=1 -vf select='not(between(n,5,20))'] ++
+          ~w(-fps_mode passthrough -c:v libx264 -x264-params bframes=3:b-adapt=0) ++
+          ~w[-bsf:v setts=pts=PTS:dts=DTS:duration='if(eq(N,1),0.17/TB,DURATION)' #{vfr}],
+        env: %{}
+      )
+
+    assert {:ok, %{packets_written: 168}} = Exmpeg.concat([vfr, vfr], out)
+
+    ms = fn path -> path |> video_packet_pts_times() |> Enum.map(&round(&1 * 1000)) end
+    pts = ms.(vfr)
+    assert ms.(out) == pts ++ Enum.map(pts, &(&1 + 1000))
+    assert {"", 0} = System.cmd("ffmpeg", ~w(-v error -i #{out} -f null -), stderr_to_stdout: true, env: %{})
+  end
+
   test "concat of MPEG-TS segments with non-zero start times joins them from zero like ffmpeg -f concat" do
     # `-f segment` MPEG-TS segments keep the running source timestamps:
     # the first starts near 1.6 s and the second near 3.4 s. Kept as is,
