@@ -1118,7 +1118,7 @@ defmodule Exmpeg.IntegrationTest do
 
     assert {:ok, _stats} = Exmpeg.extract_audio(wav, out)
     assert {:ok, %MediaInfo{streams: [audio]}} = Exmpeg.probe(out)
-    assert audio.codec in ["mp3", "mp3float"]
+    assert audio.codec == "mp3"
     assert %{sample_rate: 44_100, channels: 1} = audio.audio
   end
 
