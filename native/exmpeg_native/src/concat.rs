@@ -246,6 +246,10 @@ fn process_input(
         }
 
         if packet.dts != ffi::AV_NOPTS_VALUE {
+            // Step from the dts before a join moves it, so the predicted
+            // frames after it stay before the first frame's pts.
+            next_dts[idx] = Some(NextDts::after(next_dts[idx], packet.dts, duration));
+
             // At a join, AAC priming (a negative first pts) or the decode
             // delay of B-frames can put a packet at or before the last
             // one of the previous input. As the ffmpeg CLI does, move
@@ -266,7 +270,6 @@ fn process_input(
             } else {
                 packet.pts
             };
-            next_dts[idx] = Some(NextDts::after(next_dts[idx], packet.dts, duration));
             let end = &mut ends[idx];
             end.dts = Some(packet.dts);
             end.present = Some(
