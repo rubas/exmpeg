@@ -389,7 +389,8 @@ defmodule Exmpeg do
   per audio stream, size, pixel format, sample aspect ratio, and
   MP4-style H.264 or HEVC parameter sets per video stream, and the data
   of each attachment, such as a font of a Matroska file. A parameter
-  that the probe could not read is not compared. Every input is checked
+  that the probe could not read matches any value, and each input is
+  checked against the first input that has it. Every input is checked
   before the first packet is written. A mismatch returns
   `{:error, %Error{reason: :invalid_request}}` whose details name the
   `"field"`, and the `"stream"` index for a per-stream field.

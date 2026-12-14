@@ -13,16 +13,18 @@
 //! same profile per stream, sample rate, sample format, and channel
 //! layout per audio stream, size, pixel format, sample aspect ratio, and
 //! H.264 or HEVC parameter sets per video stream, and the data of each
-//! attachment. A parameter that the probe left unset is not compared.
-//! Mismatches return
-//! `:invalid_request`.
+//! attachment. A parameter that the probe left unset matches any value,
+//! and each input is checked against the first input that sets it.
+//! Mismatches return `:invalid_request`.
 
 use std::ffi::CStr;
 use std::path::Path;
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat, AVStream};
-use rsmpeg::avutil::{av_cmp_q, av_rescale_q, get_pix_fmt_name, get_sample_fmt_name};
+use rsmpeg::avutil::{
+    AVChannelLayout, av_cmp_q, av_rescale_q, get_pix_fmt_name, get_sample_fmt_name,
+};
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
 use rustler::{Env, NifMap};
@@ -87,9 +89,14 @@ pub(crate) fn concat<P: AsRef<Path>>(
     // so a later input that differs would be corrupt. Each checked input
     // is closed again, so only two inputs are open at any time.
     let first = open_input(&sources[0])?;
+    let mut expected: Vec<StreamParams> = first
+        .streams()
+        .iter()
+        .map(|stream| StreamParams::read(stream))
+        .collect();
     for source in &sources[1..] {
         cancel.check()?;
-        assert_layout_matches(&first, &open_input(source)?, &source.describe())?;
+        check_input(&mut expected, &open_input(source)?, &source.describe())?;
     }
 
     for in_stream in first.streams() {
@@ -351,154 +358,296 @@ fn advance_offsets(
     *total_duration_s = segment_end_s;
 }
 
-fn assert_layout_matches(
-    first: &AVFormatContextInput,
+/// Check the streams of `input` against `expected`, the parameters of
+/// the inputs before it, and add to `expected` each parameter that only
+/// `input` sets, so the inputs after it are checked against it too.
+fn check_input(
+    expected: &mut [StreamParams],
     input: &AVFormatContextInput,
     path: &str,
 ) -> Result<(), NativeError> {
-    if input.streams().len() != first.streams().len() {
+    if input.streams().len() != expected.len() {
         return Err(NativeError::new(
             "invalid_request",
             "input stream count does not match the first input",
         )
         .with_detail("path", path.to_owned())
         .with_detail("field", "stream_count")
-        .with_detail("expected", first.streams().len().to_string())
+        .with_detail("expected", expected.len().to_string())
         .with_detail("got", input.streams().len().to_string()));
     }
-    for (idx, (a, b)) in first.streams().iter().zip(input.streams()).enumerate() {
-        if let Some((field, expected, got)) = stream_mismatch(a, b) {
+    for (idx, (params, stream)) in expected.iter_mut().zip(input.streams()).enumerate() {
+        if let Err(mismatch) = params.unify(&StreamParams::read(stream)) {
             return Err(NativeError::new(
                 "invalid_request",
-                format!("input stream {field} does not match the first input"),
+                format!(
+                    "input stream {} does not match the inputs before it",
+                    mismatch.field
+                ),
             )
             .with_detail("path", path.to_owned())
             .with_detail("stream", idx.to_string())
-            .with_detail("field", field)
-            .with_detail("expected", expected)
-            .with_detail("got", got));
+            .with_detail("field", mismatch.field)
+            .with_detail("expected", mismatch.expected)
+            .with_detail("got", mismatch.got));
         }
     }
     Ok(())
 }
 
-/// The first parameter in which the stream `got` differs from `expected`,
-/// as `(field, expected, got)`. Packets are rescaled to the output time
-/// base, but their payloads are copied as they are, so every parameter a
-/// decoder reads from the header must match. A parameter the probe left
-/// unset (unknown profile, zero size, rate, or aspect ratio, no format, no
-/// channels) is not compared, as `ffmpeg -f concat` joins such inputs.
-fn stream_mismatch(
-    expected_stream: &AVStream,
-    got_stream: &AVStream,
-) -> Option<(&'static str, String, String)> {
-    let (expected_par, got_par) = (expected_stream.codecpar(), got_stream.codecpar());
-    let (expected, got): (&AVCodecParameters, &AVCodecParameters) = (&expected_par, &got_par);
-    let known = |e: i32, g: i32, unset: i32| e != unset && g != unset && e != g;
-    let int = |field, e: i32, g: i32, unset| {
-        known(e, g, unset).then(|| (field, e.to_string(), g.to_string()))
-    };
-    let named = |field, e: i32, g: i32, name: fn(i32) -> Option<&'static CStr>| {
-        let show =
-            |v: i32| name(v).map_or_else(|| v.to_string(), |c| c.to_string_lossy().into_owned());
-        known(e, g, -1).then(|| (field, show(e), show(g)))
-    };
-    let layout = |p: &AVCodecParameters| {
-        p.ch_layout()
-            .describe()
-            .map_or_else(|_| String::new(), |c| c.to_string_lossy().into_owned())
-    };
-    // The output shows every input at the first input's ratio, so a later
-    // input with another one would play stretched.
-    let (e_sar, g_sar) = (
-        copy_sample_aspect_ratio(expected_stream),
-        copy_sample_aspect_ratio(got_stream),
-    );
-    let ratio = |sar: ffi::AVRational| format!("{}:{}", sar.num, sar.den);
-    let (e_layout, g_layout) = (&expected.ch_layout, &got.ch_layout);
-    // A layout with unspecified order (a plain WAVEFORMATEX header) carries
-    // only a channel count, so it matches any layout with that count.
-    let layout_differs = if e_layout.order == ffi::AV_CHANNEL_ORDER_UNSPEC
-        || g_layout.order == ffi::AV_CHANNEL_ORDER_UNSPEC
-    {
-        known(e_layout.nb_channels, g_layout.nb_channels, 0)
-    } else {
-        !ffi_helpers::channel_layouts_equal(e_layout, g_layout)
-    };
-    // Stream copy keeps only the first input's out-of-band parameter sets
-    // (an avcC or hvcC record, version byte 1). Annex B extradata is not
-    // compared: those streams repeat their parameter sets in band.
-    let (e_extra, g_extra) = (
-        ffi_helpers::extradata(expected),
-        ffi_helpers::extradata(got),
-    );
-    let config_records = matches!(
-        expected.codec_id,
-        ffi::AV_CODEC_ID_H264 | ffi::AV_CODEC_ID_HEVC
-    ) && e_extra.first() == Some(&1)
-        && g_extra.first() == Some(&1);
+/// The parameters of a stream that every input must share. Packets are
+/// rescaled to the output time base, but their payloads are copied as
+/// they are, so every parameter a decoder reads from the header must
+/// match. `None` is a parameter the probe left unset (unknown profile,
+/// zero size, rate, or aspect ratio, no format, no channels). It matches
+/// any value, as `ffmpeg -f concat` joins such inputs.
+struct StreamParams {
+    codec_id: ffi::AVCodecID,
+    profile: Option<i32>,
+    media: MediaParams,
+}
 
-    (expected.codec_id != got.codec_id)
-        .then(|| {
+enum MediaParams {
+    Audio(AudioParams),
+    Video(VideoParams),
+    /// Stream copy writes only the first input's attachments, such as the
+    /// fonts of its subtitles, so a later input with another font would
+    /// lose it.
+    Attachment {
+        data: Vec<u8>,
+        filename: String,
+    },
+    Other,
+}
+
+struct AudioParams {
+    sample_rate: Option<i32>,
+    sample_format: Option<i32>,
+    channel_layout: Option<AVChannelLayout>,
+}
+
+struct VideoParams {
+    width: Option<i32>,
+    height: Option<i32>,
+    pixel_format: Option<i32>,
+    /// The output shows every input at the first input's ratio, so a
+    /// later input with another one would play stretched.
+    sample_aspect_ratio: Option<ffi::AVRational>,
+    /// Stream copy keeps only the first input's out-of-band parameter sets
+    /// (an avcC or hvcC record, version byte 1). Annex B extradata is left
+    /// out: those streams repeat their parameter sets in band.
+    parameter_sets: Option<Vec<u8>>,
+}
+
+/// A parameter in which an input differs from the inputs before it.
+struct Mismatch {
+    field: &'static str,
+    expected: String,
+    got: String,
+}
+
+impl StreamParams {
+    fn read(stream: &AVStream) -> Self {
+        let codecpar = stream.codecpar();
+        let par: &AVCodecParameters = &codecpar;
+        let set = |value: i32, unset: i32| (value != unset).then_some(value);
+        let extradata = ffi_helpers::extradata(par);
+        let media = match par.codec_type {
+            ffi::AVMEDIA_TYPE_AUDIO => {
+                let layout = par.ch_layout();
+                MediaParams::Audio(AudioParams {
+                    sample_rate: set(par.sample_rate, 0),
+                    sample_format: set(par.format, -1),
+                    channel_layout: (layout.nb_channels != 0)
+                        .then(|| AVChannelLayout::clone(&layout)),
+                })
+            }
+            ffi::AVMEDIA_TYPE_VIDEO => {
+                let sar = copy_sample_aspect_ratio(stream);
+                let config_record =
+                    matches!(par.codec_id, ffi::AV_CODEC_ID_H264 | ffi::AV_CODEC_ID_HEVC)
+                        && extradata.first() == Some(&1);
+                MediaParams::Video(VideoParams {
+                    width: set(par.width, 0),
+                    height: set(par.height, 0),
+                    pixel_format: set(par.format, -1),
+                    sample_aspect_ratio: (sar.num != 0).then_some(sar),
+                    parameter_sets: config_record.then(|| extradata.to_vec()),
+                })
+            }
+            ffi::AVMEDIA_TYPE_ATTACHMENT => MediaParams::Attachment {
+                data: extradata.to_vec(),
+                filename: filename(stream),
+            },
+            _ => MediaParams::Other,
+        };
+        Self {
+            codec_id: par.codec_id,
+            profile: set(par.profile, ffi::AV_PROFILE_UNKNOWN),
+            media,
+        }
+    }
+
+    /// Compare `got` with these parameters, the first that differs as a
+    /// `Mismatch`. Otherwise take each parameter from `got` that these
+    /// leave unset.
+    fn unify(&mut self, got: &Self) -> Result<(), Mismatch> {
+        if self.codec_id != got.codec_id {
             let name = |id| ffi_helpers::codec_name(id).to_string_lossy().into_owned();
-            ("codec_id", name(expected.codec_id), name(got.codec_id))
-        })
-        .or_else(|| {
-            int(
-                "profile",
-                expected.profile,
-                got.profile,
-                ffi::AV_PROFILE_UNKNOWN,
-            )
-        })
-        .or_else(|| match expected.codec_type {
-            ffi::AVMEDIA_TYPE_AUDIO => int("sample_rate", expected.sample_rate, got.sample_rate, 0)
-                .or_else(|| {
-                    named(
-                        "sample_format",
-                        expected.format,
-                        got.format,
-                        get_sample_fmt_name,
-                    )
-                })
-                .or_else(|| {
-                    layout_differs.then(|| ("channel_layout", layout(expected), layout(got)))
-                }),
-            ffi::AVMEDIA_TYPE_VIDEO => int("width", expected.width, got.width, 0)
-                .or_else(|| int("height", expected.height, got.height, 0))
-                .or_else(|| {
-                    named(
-                        "pixel_format",
-                        expected.format,
-                        got.format,
-                        get_pix_fmt_name,
-                    )
-                })
-                .or_else(|| {
-                    (e_sar.num != 0 && g_sar.num != 0 && av_cmp_q(e_sar, g_sar) != 0)
-                        .then(|| ("sample_aspect_ratio", ratio(e_sar), ratio(g_sar)))
-                })
-                .or_else(|| {
-                    (config_records && e_extra != g_extra).then(|| {
-                        (
-                            "extradata",
-                            format!("{e_extra:02x?}"),
-                            format!("{g_extra:02x?}"),
-                        )
-                    })
-                }),
-            // Stream copy writes only the first input's attachments, such
-            // as the fonts of its subtitles, so a later input with another
-            // font would lose it.
-            ffi::AVMEDIA_TYPE_ATTACHMENT => (e_extra != g_extra).then(|| {
-                (
-                    "attachment",
-                    filename(expected_stream),
-                    filename(got_stream),
-                )
+            return Err(Mismatch {
+                field: "codec_id",
+                expected: name(self.codec_id),
+                got: name(got.codec_id),
+            });
+        }
+        unify(
+            "profile",
+            &mut self.profile,
+            got.profile.as_ref(),
+            i32::eq,
+            i32::to_string,
+        )?;
+        match (&mut self.media, &got.media) {
+            (MediaParams::Audio(audio), MediaParams::Audio(got)) => audio.unify(got),
+            (MediaParams::Video(video), MediaParams::Video(got)) => video.unify(got),
+            (
+                MediaParams::Attachment { data, filename },
+                MediaParams::Attachment {
+                    data: got_data,
+                    filename: got_filename,
+                },
+            ) if data != got_data => Err(Mismatch {
+                field: "attachment",
+                expected: filename.clone(),
+                got: got_filename.clone(),
             }),
-            _ => None,
-        })
+            _ => Ok(()),
+        }
+    }
+}
+
+impl AudioParams {
+    fn unify(&mut self, got: &Self) -> Result<(), Mismatch> {
+        unify(
+            "sample_rate",
+            &mut self.sample_rate,
+            got.sample_rate.as_ref(),
+            i32::eq,
+            i32::to_string,
+        )?;
+        unify(
+            "sample_format",
+            &mut self.sample_format,
+            got.sample_format.as_ref(),
+            i32::eq,
+            format_name(get_sample_fmt_name),
+        )?;
+        unify(
+            "channel_layout",
+            &mut self.channel_layout,
+            got.channel_layout.as_ref(),
+            same_channels,
+            describe,
+        )?;
+        // A layout with an order names the channels that a bare count
+        // leaves open.
+        let unspec = |layout: &AVChannelLayout| layout.order == ffi::AV_CHANNEL_ORDER_UNSPEC;
+        if self.channel_layout.as_ref().is_some_and(unspec)
+            && got
+                .channel_layout
+                .as_ref()
+                .is_some_and(|layout| !unspec(layout))
+        {
+            self.channel_layout.clone_from(&got.channel_layout);
+        }
+        Ok(())
+    }
+}
+
+impl VideoParams {
+    fn unify(&mut self, got: &Self) -> Result<(), Mismatch> {
+        unify(
+            "width",
+            &mut self.width,
+            got.width.as_ref(),
+            i32::eq,
+            i32::to_string,
+        )?;
+        unify(
+            "height",
+            &mut self.height,
+            got.height.as_ref(),
+            i32::eq,
+            i32::to_string,
+        )?;
+        unify(
+            "pixel_format",
+            &mut self.pixel_format,
+            got.pixel_format.as_ref(),
+            i32::eq,
+            format_name(get_pix_fmt_name),
+        )?;
+        unify(
+            "sample_aspect_ratio",
+            &mut self.sample_aspect_ratio,
+            got.sample_aspect_ratio.as_ref(),
+            |a, b| av_cmp_q(*a, *b) == 0,
+            |sar| format!("{}:{}", sar.num, sar.den),
+        )?;
+        unify(
+            "extradata",
+            &mut self.parameter_sets,
+            got.parameter_sets.as_ref(),
+            |a, b| a == b,
+            |sets| format!("{sets:02x?}"),
+        )
+    }
+}
+
+/// Compare one parameter with the value the inputs before it set, or take
+/// it from `got` when they left it unset.
+fn unify<T: Clone>(
+    field: &'static str,
+    expected: &mut Option<T>,
+    got: Option<&T>,
+    same: impl Fn(&T, &T) -> bool,
+    show: impl Fn(&T) -> String,
+) -> Result<(), Mismatch> {
+    match (expected.as_ref(), got) {
+        (Some(e), Some(g)) if !same(e, g) => Err(Mismatch {
+            field,
+            expected: show(e),
+            got: show(g),
+        }),
+        (None, Some(g)) => {
+            *expected = Some(g.clone());
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A layout with unspecified order (a plain WAVEFORMATEX header) carries
+/// only a channel count, so it matches any layout with that count.
+fn same_channels(a: &AVChannelLayout, b: &AVChannelLayout) -> bool {
+    if a.order == ffi::AV_CHANNEL_ORDER_UNSPEC || b.order == ffi::AV_CHANNEL_ORDER_UNSPEC {
+        a.nb_channels == b.nb_channels
+    } else {
+        ffi_helpers::channel_layouts_equal(a, b)
+    }
+}
+
+fn describe(layout: &AVChannelLayout) -> String {
+    layout
+        .describe()
+        .map_or_else(|_| String::new(), |c| c.to_string_lossy().into_owned())
+}
+
+/// The name of a sample or pixel format, or its number when it has none.
+fn format_name(name: fn(i32) -> Option<&'static CStr>) -> impl Fn(&i32) -> String {
+    move |&format| {
+        name(format).map_or_else(|| format.to_string(), |c| c.to_string_lossy().into_owned())
+    }
 }
 
 /// The file name tag of an attachment stream, empty when it has none.
@@ -510,4 +659,34 @@ fn filename(stream: &AVStream) -> String {
                 .map(|tag| tag.value().to_string_lossy().into_owned())
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn audio(layout: &CStr) -> StreamParams {
+        StreamParams {
+            codec_id: ffi::AV_CODEC_ID_PCM_S16LE,
+            profile: None,
+            media: MediaParams::Audio(AudioParams {
+                sample_rate: Some(48_000),
+                sample_format: Some(ffi::AV_SAMPLE_FMT_S16),
+                channel_layout: AVChannelLayout::from_string(layout),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_channel_count_takes_the_layout_of_a_later_input() {
+        // A plain WAV header names only the channel count, so it matches
+        // both layouts, but the two layouts do not match each other.
+        let mut expected = audio(c"2C");
+        assert!(expected.unify(&audio(c"stereo")).is_ok());
+        let mismatch = expected.unify(&audio(c"FL+LFE")).unwrap_err();
+        assert_eq!(
+            (mismatch.field, mismatch.expected.as_str()),
+            ("channel_layout", "stereo")
+        );
+    }
 }
