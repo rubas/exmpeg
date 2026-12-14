@@ -200,9 +200,9 @@ fn process_input(
         .iter()
         .map(|&tb| av_rescale_q(start_time, AV_TIME_BASE_Q, tb))
         .collect();
-    // The dts each stream's next packet decodes at in this input: the
-    // last dts plus that packet's duration. None before its first packet.
-    let mut next_dts: Vec<Option<i64>> = vec![None; out_time_bases.len()];
+    // Where each stream's next packet decodes in this input. None before
+    // its first packet.
+    let mut next_dts: Vec<Option<NextDts>> = vec![None; out_time_bases.len()];
     // How far past the last dts of a stream the next one must be. The
     // muxer takes an equal dts in a subtitle or data stream, and in every
     // stream of a muxer that allows it, such as Matroska.
@@ -245,21 +245,19 @@ fn process_input(
         let duration = packet.duration.max(1);
 
         // Matroska stores no dts, so its demuxer leaves the dts of the
-        // first frames of a B-frame stream unset. Predict it as the
-        // ffmpeg CLI does: the first frame decodes `video_delay` frames
-        // before it shows, and each later one at the dts plus the
-        // duration of the frame before it. Left unset, the muxer guesses
-        // from the pts of the previous input and writes a dts that goes
-        // backward.
+        // first frames of a B-frame stream unset. Left unset, the muxer
+        // guesses from the pts of the previous input and writes a dts
+        // that goes backward.
         if packet.dts == ffi::AV_NOPTS_VALUE && packet.pts != ffi::AV_NOPTS_VALUE {
-            let dts = next_dts[idx].unwrap_or_else(|| {
-                let delay = i64::from(input.streams()[idx].codecpar().video_delay);
-                packet.pts - delay * duration
-            });
-            packet.set_dts(dts);
+            let delay = i64::from(input.streams()[idx].codecpar().video_delay);
+            packet.set_dts(NextDts::predict(next_dts[idx], packet.pts, duration, delay));
         }
 
         if packet.dts != ffi::AV_NOPTS_VALUE {
+            // Step from the dts before a join moves it, so the predicted
+            // frames after it stay before the first frame's pts.
+            next_dts[idx] = Some(NextDts::after(next_dts[idx], packet.dts, duration));
+
             // At a join, AAC priming (a negative first pts) or the decode
             // delay of B-frames can put a packet at or before the last
             // one of the previous input. As the ffmpeg CLI does, move
@@ -280,7 +278,6 @@ fn process_input(
             } else {
                 packet.pts
             };
-            next_dts[idx] = Some(packet.dts + duration);
             let end = &mut ends[idx];
             end.dts = Some(packet.dts);
             end.present = Some(
@@ -301,6 +298,36 @@ fn process_input(
         *packets_written += 1;
     }
     Ok(())
+}
+
+/// Where the next packet of a stream decodes in one input, for a packet
+/// that comes without a dts. The first frame decodes `video_delay` frame
+/// steps before it shows, as the ffmpeg CLI predicts, and each later one
+/// a step after the one before it.
+#[derive(Clone, Copy)]
+struct NextDts {
+    dts: i64,
+    step: i64,
+}
+
+impl NextDts {
+    /// The dts of a packet that has none, at `pts` for `duration`.
+    fn predict(next: Option<Self>, pts: i64, duration: i64, delay: i64) -> i64 {
+        next.map_or(pts - delay * duration, |next| next.dts)
+    }
+
+    /// The dts after a packet at `dts`. The step is the duration of the
+    /// stream's first frame in the input. A later frame's duration says
+    /// nothing about when the next one decodes: in decode order a P-frame
+    /// comes before the B-frames that show before it, so its duration, if
+    /// long, would put their dts past their pts.
+    fn after(next: Option<Self>, dts: i64, duration: i64) -> Self {
+        let step = next.map_or(duration, |next| next.step);
+        Self {
+            dts: dts + step,
+            step,
+        }
+    }
 }
 
 fn advance_offsets(
@@ -730,5 +757,21 @@ mod tests {
             ),
             ("codec_type", "attachment", "data")
         );
+    }
+
+    #[test]
+    fn predicted_dts_stay_before_the_pts_of_reordered_frames() {
+        // The first three frames of a stream with a decode delay of
+        // three, in decode order and without a dts: the I-frame at 0 ms,
+        // a P-frame at 80 ms that shows for 170 ms, and a B-frame at 40 ms.
+        // The demuxer gives the next frame the dts 0, the smallest pts.
+        let mut next = None;
+        let mut dts = Vec::new();
+        for (pts, duration) in [(0, 10), (80, 170), (40, 10)] {
+            let predicted = NextDts::predict(next, pts, duration, 3);
+            next = Some(NextDts::after(next, predicted, duration));
+            dts.push(predicted);
+        }
+        assert_eq!(dts, [-30, -20, -10]);
     }
 }
