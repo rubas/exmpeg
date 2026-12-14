@@ -703,7 +703,7 @@ defmodule Exmpeg.IntegrationTest do
     assert stats.streams_reencoded == 2
 
     assert {:ok, %MediaInfo{format: format, streams: streams}} = Exmpeg.probe(out)
-    assert format.name =~ "webm" or format.name =~ "matroska"
+    assert format.name =~ "webm"
     assert Enum.any?(streams, &(&1.kind == :video and &1.codec == "vp9"))
     assert Enum.any?(streams, &(&1.kind == :audio and &1.codec == "opus"))
   end
