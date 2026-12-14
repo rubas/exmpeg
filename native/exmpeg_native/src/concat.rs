@@ -23,7 +23,8 @@ use std::path::Path;
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVOutputFormat, AVStream};
 use rsmpeg::avutil::{
-    AVChannelLayout, av_cmp_q, av_rescale_q, get_pix_fmt_name, get_sample_fmt_name,
+    AVChannelLayout, av_cmp_q, av_rescale_q, get_media_type_string, get_pix_fmt_name,
+    get_sample_fmt_name,
 };
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
@@ -403,6 +404,7 @@ fn check_input(
 /// any value, as `ffmpeg -f concat` joins such inputs.
 struct StreamParams {
     codec_id: ffi::AVCodecID,
+    codec_type: ffi::AVMediaType,
     profile: Option<i32>,
     media: MediaParams,
 }
@@ -483,6 +485,7 @@ impl StreamParams {
         };
         Self {
             codec_id: par.codec_id,
+            codec_type: par.codec_type,
             profile: set(par.profile, ffi::AV_PROFILE_UNKNOWN),
             media,
         }
@@ -498,6 +501,16 @@ impl StreamParams {
                 field: "codec_id",
                 expected: name(self.codec_id),
                 got: name(got.codec_id),
+            });
+        }
+        // FFmpeg gives a stream it has no codec for, such as a text
+        // attachment or a timecode track, the codec id `none`.
+        if self.codec_type != got.codec_type {
+            let name = name_or_number(get_media_type_string);
+            return Err(Mismatch {
+                field: "codec_type",
+                expected: name(&self.codec_type),
+                got: name(&got.codec_type),
             });
         }
         unify(
@@ -540,7 +553,7 @@ impl AudioParams {
             &mut self.sample_format,
             got.sample_format.as_ref(),
             i32::eq,
-            format_name(get_sample_fmt_name),
+            name_or_number(get_sample_fmt_name),
         )?;
         unify(
             "channel_layout",
@@ -585,7 +598,7 @@ impl VideoParams {
             &mut self.pixel_format,
             got.pixel_format.as_ref(),
             i32::eq,
-            format_name(get_pix_fmt_name),
+            name_or_number(get_pix_fmt_name),
         )?;
         unify(
             "sample_aspect_ratio",
@@ -643,8 +656,9 @@ fn describe(layout: &AVChannelLayout) -> String {
         .map_or_else(|_| String::new(), |c| c.to_string_lossy().into_owned())
 }
 
-/// The name of a sample or pixel format, or its number when it has none.
-fn format_name(name: fn(i32) -> Option<&'static CStr>) -> impl Fn(&i32) -> String {
+/// The name of a media type or a sample or pixel format, or its number
+/// when it has none.
+fn name_or_number(name: fn(i32) -> Option<&'static CStr>) -> impl Fn(&i32) -> String {
     move |&format| {
         name(format).map_or_else(|| format.to_string(), |c| c.to_string_lossy().into_owned())
     }
@@ -668,6 +682,7 @@ mod tests {
     fn audio(layout: &CStr) -> StreamParams {
         StreamParams {
             codec_id: ffi::AV_CODEC_ID_PCM_S16LE,
+            codec_type: ffi::AVMEDIA_TYPE_AUDIO,
             profile: None,
             media: MediaParams::Audio(AudioParams {
                 sample_rate: Some(48_000),
@@ -687,6 +702,33 @@ mod tests {
         assert_eq!(
             (mismatch.field, mismatch.expected.as_str()),
             ("channel_layout", "stereo")
+        );
+    }
+
+    #[test]
+    fn streams_without_a_codec_differ_in_their_type() {
+        let stream = |codec_type, media| StreamParams {
+            codec_id: ffi::AV_CODEC_ID_NONE,
+            codec_type,
+            profile: None,
+            media,
+        };
+        let mut font = stream(
+            ffi::AVMEDIA_TYPE_ATTACHMENT,
+            MediaParams::Attachment {
+                data: b"font".to_vec(),
+                filename: "font.ttf".to_owned(),
+            },
+        );
+        let timecode = stream(ffi::AVMEDIA_TYPE_DATA, MediaParams::Other);
+        let mismatch = font.unify(&timecode).unwrap_err();
+        assert_eq!(
+            (
+                mismatch.field,
+                mismatch.expected.as_str(),
+                mismatch.got.as_str()
+            ),
+            ("codec_type", "attachment", "data")
         );
     }
 }
