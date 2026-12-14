@@ -703,7 +703,7 @@ defmodule Exmpeg.IntegrationTest do
     assert stats.streams_reencoded == 2
 
     assert {:ok, %MediaInfo{format: format, streams: streams}} = Exmpeg.probe(out)
-    assert format.name =~ "webm" or format.name =~ "matroska"
+    assert format.name =~ "webm"
     assert Enum.any?(streams, &(&1.kind == :video and &1.codec == "vp9"))
     assert Enum.any?(streams, &(&1.kind == :audio and &1.codec == "opus"))
   end
@@ -1239,6 +1239,34 @@ defmodule Exmpeg.IntegrationTest do
     end
 
     assert File.read!(out) == "existing"
+  end
+
+  test "concat checks each parameter against the first input that sets it" do
+    # The first clip leaves the aspect ratio unset, so the 1:1 and 4:3
+    # clips after it were only compared with it, never with each other,
+    # and the join showed the 4:3 clip at the wrong shape.
+    dir = Path.join(System.tmp_dir!(), "exmpeg_concat_later_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    fixture = fn name, args ->
+      path = Path.join(dir, name)
+      {_, 0} = System.cmd("ffmpeg", ~w(-v error -y) ++ args ++ ~w(#{path}), env: %{})
+      path
+    end
+
+    unset = fixture.("unset.mp4", ~w(-f lavfi -i testsrc2=s=64x48:r=10:d=1 -vf setsar=0 -c:v libx264))
+    square = fixture.("square.mp4", ~w(-i #{unset} -c copy -aspect 4:3))
+    wide = fixture.("wide.mp4", ~w(-i #{unset} -c copy -aspect 16:9))
+    out = Path.join(dir, "joined.mp4")
+
+    assert {:ok, %{inputs_joined: 2}} = Exmpeg.concat([unset, wide], out)
+
+    assert {:error,
+            %Exmpeg.Error{
+              reason: :invalid_request,
+              details: %{"stream" => "0", "field" => "sample_aspect_ratio", "expected" => "1:1", "got" => "4:3"}
+            }} = Exmpeg.concat([unset, square, wide], out)
   end
 
   test "concat rejects Matroska inputs whose attachments differ" do
