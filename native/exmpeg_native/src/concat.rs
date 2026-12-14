@@ -290,8 +290,8 @@ fn process_input(
 }
 
 /// Where the next packet of a stream decodes in one input, for a packet
-/// that comes without a dts. As in the ffmpeg CLI, the first frame
-/// decodes `video_delay` frame steps before it shows, and each later one
+/// that comes without a dts. The first frame decodes `video_delay` frame
+/// steps before it shows, as the ffmpeg CLI predicts, and each later one
 /// a step after the one before it.
 #[derive(Clone, Copy)]
 struct NextDts {
@@ -308,8 +308,8 @@ impl NextDts {
     /// The dts after a packet at `dts`. The step is the duration of the
     /// stream's first frame in the input. A later frame's duration says
     /// nothing about when the next one decodes: in decode order a P-frame
-    /// comes before the B-frames that show before it, and with a long
-    /// duration it put their dts past their pts.
+    /// comes before the B-frames that show before it, so its duration, if
+    /// long, would put their dts past their pts.
     fn after(next: Option<Self>, dts: i64, duration: i64) -> Self {
         let step = next.map_or(duration, |next| next.step);
         Self {
@@ -535,6 +535,7 @@ fn filename(stream: &AVStream) -> String {
         })
         .unwrap_or_default()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
