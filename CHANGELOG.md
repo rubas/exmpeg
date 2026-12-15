@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- `concat/3` reports the playback time of Matroska segments that keep
+  the source timestamps. Before, it counted their start times again
+  and left gaps before later segments.
 - `concat/3` keeps subtitle lines that start at the same time
   together. Before, each further line started a millisecond after the
   one before it.

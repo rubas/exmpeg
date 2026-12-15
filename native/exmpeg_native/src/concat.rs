@@ -88,22 +88,25 @@ pub(crate) fn concat<P: AsRef<Path>>(
     // Check every input before the first packet is written: stream copy
     // writes the first input's codec parameters into the output header,
     // so a later input that differs would be corrupt. Each checked input
-    // is closed again, so only two inputs are open at any time.
+    // is closed again, so only one input is open at a time.
     let first = open_input(&sources[0])?;
     let mut expected: Vec<StreamParams> = first
         .streams()
         .iter()
         .map(|stream| StreamParams::read(stream))
         .collect();
-    for source in &sources[1..] {
-        cancel.check()?;
-        check_input(&mut expected, &open_input(source)?, &source.describe())?;
-    }
-
     for in_stream in first.streams() {
         add_copy_stream(&mut output, in_stream);
     }
     let streams_copied = first.streams().len();
+    let mut timings = Vec::with_capacity(sources.len());
+    timings.push(InputTiming::read(first, &mut cancel)?);
+    for source in &sources[1..] {
+        cancel.check()?;
+        let input = open_input(source)?;
+        check_input(&mut expected, &input, &source.describe())?;
+        timings.push(InputTiming::read(input, &mut cancel)?);
+    }
 
     let mut header_opts = None;
     output
@@ -121,25 +124,24 @@ pub(crate) fn concat<P: AsRef<Path>>(
     let mut ends = vec![StreamEnd::default(); streams_copied];
     let mut packets_written: u64 = 0;
     let mut total_duration_s: f64 = 0.0;
-    // For concat the input duration is unknown up front (we'd need to
-    // sum every input's container duration before opening), so report
-    // `0.0` and let the caller infer progress from packet count.
+    // Some durations depend on the last packet, so the total stays
+    // unknown until the copy ends.
     let mut progress = ProgressEmitter::new(env, opts.progress, "concat", 0.0);
 
     // The copy reopens the checked inputs one at a time.
-    for input in std::iter::once(Ok(first)).chain(sources[1..].iter().map(open_input)) {
-        let mut input = input?;
-        process_input(
-            &mut input,
+    for (source, timing) in sources.iter().zip(timings) {
+        cancel.check()?;
+        packets_written += process_input(
+            &mut open_input(source)?,
+            &timing,
             &mut output,
             &out_time_bases,
             &pts_offset,
             &mut ends,
-            &mut packets_written,
             &mut cancel,
         )?;
         advance_offsets(
-            &input,
+            timing.duration,
             &out_time_bases,
             &mut pts_offset,
             &ends,
@@ -176,29 +178,93 @@ struct StreamEnd {
     present: Option<i64>,
 }
 
+/// The shared origin and duration use AV_TIME_BASE units. Each video
+/// track's first presentation time stays in that track's own time base.
+struct InputTiming {
+    start: i64,
+    duration: i64,
+    video_starts: Vec<Option<i64>>,
+}
+
+impl InputTiming {
+    fn read(
+        mut input: AVFormatContextInput,
+        cancel: &mut CancelGuard<'_>,
+    ) -> Result<Self, NativeError> {
+        let mut timing = Self {
+            start: if input.start_time == ffi::AV_NOPTS_VALUE {
+                0
+            } else {
+                input.start_time
+            },
+            duration: input.duration,
+            video_starts: Vec::new(),
+        };
+        if timing.start <= 0 || input.iformat().name() != c"matroska,webm" {
+            return Ok(timing);
+        }
+
+        // Matroska segments can retain the source end timestamp as
+        // their duration. Use the end of the packets we actually write.
+        timing.duration = 0;
+
+        // In an open GOP the demuxer reports the first keyframe, but
+        // frames decoded after it can show first. Read the reorder window
+        // during the check pass so the copy needs no packet buffer.
+        let mut remaining: Vec<_> = input
+            .streams()
+            .iter()
+            .map(|stream| {
+                let delay = stream.codecpar().video_delay;
+                if delay > 0 { delay + 1 } else { 0 }
+            })
+            .collect();
+        let mut pending = remaining.iter().copied().map(i64::from).sum::<i64>();
+        if pending == 0 {
+            return Ok(timing);
+        }
+        timing.video_starts.resize(remaining.len(), None);
+        while pending > 0 {
+            cancel.check()?;
+            let Some(packet) = input.read_packet()? else {
+                break;
+            };
+            let idx = packet.stream_index as usize;
+            if idx >= remaining.len() || remaining[idx] == 0 {
+                continue;
+            }
+            pending -= 1;
+            remaining[idx] -= 1;
+            if packet.pts != ffi::AV_NOPTS_VALUE {
+                let first = &mut timing.video_starts[idx];
+                *first = Some(first.map_or(packet.pts, |pts| pts.min(packet.pts)));
+                let pts = av_rescale_q(packet.pts, input.streams()[idx].time_base, AV_TIME_BASE_Q);
+                timing.start = timing.start.min(pts);
+            }
+        }
+        Ok(timing)
+    }
+}
+
 fn process_input(
     input: &mut AVFormatContextInput,
+    timing: &InputTiming,
     output: &mut AVFormatContextOutput,
     out_time_bases: &[ffi::AVRational],
     pts_offset: &[i64],
     ends: &mut [StreamEnd],
-    packets_written: &mut u64,
     cancel: &mut CancelGuard<'_>,
-) -> Result<(), NativeError> {
+) -> Result<u64, NativeError> {
+    let mut packets_written = 0;
     // Move the input to a zero origin before the cumulative offset, as
     // `ffmpeg -f concat` does. An MPEG-TS capture or an MP4 with an
     // edit-list offset starts well after zero, and that start would
     // otherwise stay in the join as a gap. One origin for the whole
     // container, not one per stream, so the streams of an input keep
     // their offsets to each other.
-    let start_time = if input.start_time == ffi::AV_NOPTS_VALUE {
-        0
-    } else {
-        input.start_time
-    };
     let origin: Vec<i64> = out_time_bases
         .iter()
-        .map(|&tb| av_rescale_q(start_time, AV_TIME_BASE_Q, tb))
+        .map(|&tb| av_rescale_q(timing.start, AV_TIME_BASE_Q, tb))
         .collect();
     // Where each stream's next packet decodes in this input. None before
     // its first packet.
@@ -250,7 +316,13 @@ fn process_input(
         // that goes backward.
         if packet.dts == ffi::AV_NOPTS_VALUE && packet.pts != ffi::AV_NOPTS_VALUE {
             let delay = i64::from(input.streams()[idx].codecpar().video_delay);
-            packet.set_dts(NextDts::predict(next_dts[idx], packet.pts, duration, delay));
+            // Decode from the earliest frame in an open GOP, or a
+            // leading frame can get pushed forward by the dts check.
+            let pts = match (next_dts[idx], timing.video_starts.get(idx)) {
+                (None, Some(Some(first))) => av_rescale_q(*first, in_tb, out_tb) + offset,
+                _ => packet.pts,
+            };
+            packet.set_dts(NextDts::predict(next_dts[idx], pts, duration, delay));
         }
 
         if packet.dts != ffi::AV_NOPTS_VALUE {
@@ -295,9 +367,9 @@ fn process_input(
         // interleaved by the demuxer, so handing packets to the muxer in
         // arrival order produces a valid output.
         output.write_frame(&mut packet)?;
-        *packets_written += 1;
+        packets_written += 1;
     }
-    Ok(())
+    Ok(packets_written)
 }
 
 /// Where the next packet of a stream decodes in one input, for a packet
@@ -332,13 +404,12 @@ impl NextDts {
 }
 
 fn advance_offsets(
-    input: &AVFormatContextInput,
+    duration_ticks: i64,
     out_time_bases: &[ffi::AVRational],
     pts_offset: &mut [i64],
     ends: &[StreamEnd],
     total_duration_s: &mut f64,
 ) {
-    let duration_ticks = input.duration; // in AV_TIME_BASE units.
     if duration_ticks > 0 {
         // Container duration is known: use it as the increment for every
         // stream. This sidesteps per-packet bookkeeping (which is fragile
@@ -353,21 +424,9 @@ fn advance_offsets(
         return;
     }
 
-    // Unknown container duration (mkv/webm from a non-seekable sink:
-    // MediaRecorder, an interrupted capture). `process_input` tracks
-    // the presentation end of every stream: its latest pts plus that
-    // packet's duration, the absolute output-time end this input reached.
-    // Advance the offset to that end so the next input starts cleanly
-    // after it.
-    //
-    // Use one segment end - the latest end across all streams - and
-    // advance *every* stream to it, mirroring the known-duration path
-    // (which adds the same increment to each stream). Advancing each
-    // stream to its own end instead would offset streams by different
-    // wall-clock amounts when they end at slightly different times (audio
-    // is often a little shorter than video because of encoder padding),
-    // so the next input's audio would start before/after its video and
-    // the segment boundary would lose A/V sync.
+    // For a missing duration or a shifted Matroska segment, start
+    // every stream at the latest presentation end we wrote. Advancing
+    // each stream separately would lose sync when audio ends earlier.
     let mut segment_end_s = *total_duration_s;
     for (end, tb) in ends.iter().zip(out_time_bases) {
         if let Some(present) = end.present {

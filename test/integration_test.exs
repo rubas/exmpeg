@@ -365,9 +365,14 @@ defmodule Exmpeg.IntegrationTest do
       )
 
     out = Path.join(dir, "joined.mkv")
-    assert {:ok, %{packets_written: 40}} = Exmpeg.concat(["#{dir}/seg0.mkv", "#{dir}/seg1.mkv"], out)
-    pts = out |> video_packet_pts_times() |> Enum.map(&round(&1 * 1000))
-    assert pts == Enum.to_list(0..1560//40)
+    inputs = ["#{dir}/seg0.mkv", "#{dir}/seg1.mkv"]
+
+    for {segments, frames} <- [{inputs, 40}, {inputs ++ inputs, 80}] do
+      assert {:ok, %{packets_written: ^frames} = stats} = Exmpeg.concat(segments, out)
+      assert_in_delta stats.duration_s, frames / 25, 0.001
+      pts = out |> video_packet_pts_times() |> Enum.map(&round(&1 * 1000))
+      assert pts == Enum.map(0..(frames - 1), &(&1 * 40))
+    end
   end
 
   test "concat keeps subtitle lines that start together at one time" do
