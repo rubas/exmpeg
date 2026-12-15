@@ -440,7 +440,7 @@ enum MediaParams {
     Audio(AudioParams),
     Video(VideoParams),
     /// Dialogue packets refer to styles by name in the script header.
-    SubtitleScript(Vec<u8>),
+    SubtitleStyles(Vec<Vec<u8>>),
     /// Stream copy writes only the first input's attachments, such as the
     /// fonts of its subtitles, so a later input with another font would
     /// lose it.
@@ -513,7 +513,7 @@ impl StreamParams {
             ffi::AVMEDIA_TYPE_SUBTITLE
                 if matches!(par.codec_id, ffi::AV_CODEC_ID_ASS | ffi::AV_CODEC_ID_SSA) =>
             {
-                MediaParams::SubtitleScript(extradata.to_vec())
+                MediaParams::SubtitleStyles(subtitle_styles(extradata))
             }
             _ => MediaParams::Other,
         };
@@ -555,13 +555,13 @@ impl StreamParams {
             i32::to_string,
         )?;
         match (&mut self.media, &got.media) {
-            (MediaParams::SubtitleScript(header), MediaParams::SubtitleScript(other))
+            (MediaParams::SubtitleStyles(header), MediaParams::SubtitleStyles(other))
                 if header != other =>
             {
                 Err(Mismatch {
                     field: "extradata",
-                    expected: "first subtitle script header".to_owned(),
-                    got: "different subtitle script header".to_owned(),
+                    expected: "first subtitle styles".to_owned(),
+                    got: "different subtitle styles".to_owned(),
                 })
             }
             (MediaParams::Audio(audio), MediaParams::Audio(got)) => audio.unify(got),
@@ -705,6 +705,35 @@ fn name_or_number(name: fn(i32) -> Option<&'static CStr>) -> impl Fn(&i32) -> St
     move |&format| {
         name(format).map_or_else(|| format.to_string(), |c| c.to_string_lossy().into_owned())
     }
+}
+
+/// ASS and SSA also carry the title, comments and editor state in the
+/// header. Only keep the fields that define how dialogue is drawn.
+fn subtitle_styles(header: &[u8]) -> Vec<Vec<u8>> {
+    const KEYS: &[&[u8]] = &[
+        b"Style",
+        b"Format",
+        b"ScriptType",
+        b"PlayResX",
+        b"PlayResY",
+        b"LayoutResX",
+        b"LayoutResY",
+        b"WrapStyle",
+        b"ScaledBorderAndShadow",
+        b"YCbCr Matrix",
+        b"Collisions",
+        b"Timer",
+        b"Kerning",
+    ];
+    header
+        .split(|&byte| byte == b'\n' || byte == b'\r')
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| {
+            let key = line.split(|&byte| byte == b':').next().unwrap_or_default();
+            KEYS.iter().any(|name| key.eq_ignore_ascii_case(name))
+        })
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 /// The file name tag of an attachment stream, empty when it has none.

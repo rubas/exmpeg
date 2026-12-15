@@ -353,12 +353,13 @@ defmodule Exmpeg.IntegrationTest do
 
   @tag :tmp_dir
   test "concat rejects ASS tracks that define the same style differently", %{tmp_dir: dir} do
-    [a, b] =
-      for size <- [18, 48] do
+    [a, b, c] =
+      for {size, title} <- [{18, "Part one"}, {18, "Part two"}, {48, "Part two"}] do
         {:memory,
          """
          [Script Info]
          ScriptType: v4.00+
+         Title: #{title}
 
          [V4+ Styles]
          Format: Name, Fontname, Fontsize
@@ -370,8 +371,11 @@ defmodule Exmpeg.IntegrationTest do
          """}
       end
 
+    out = Path.join(dir, "joined.mkv")
+    assert {:ok, _} = Exmpeg.concat([a, b], out)
+
     assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
-             Exmpeg.concat([a, b], Path.join(dir, "joined.mkv"))
+             Exmpeg.concat([b, c], out)
   end
 
   test "concat keeps subtitle lines that start together at one time" do
