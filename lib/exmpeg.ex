@@ -383,6 +383,8 @@ defmodule Exmpeg do
   @doc """
   Joins `inputs` into a single `output` without re-encoding.
 
+  Vorbis tracks must share a setup header. Their comments can differ.
+
   Every input must share the same stream layout (same number of streams
   and same codec id per stream index) and the same codec parameters: the
   same profile per stream, sample rate, sample format, and channel layout

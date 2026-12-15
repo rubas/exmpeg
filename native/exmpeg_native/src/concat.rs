@@ -453,6 +453,7 @@ struct AudioParams {
     sample_rate: Option<i32>,
     sample_format: Option<i32>,
     channel_layout: Option<AVChannelLayout>,
+    vorbis_setup: Option<Vec<u8>>,
 }
 
 struct VideoParams {
@@ -485,6 +486,8 @@ impl StreamParams {
             ffi::AVMEDIA_TYPE_AUDIO => {
                 let layout = par.ch_layout();
                 MediaParams::Audio(AudioParams {
+                    vorbis_setup: (par.codec_id == ffi::AV_CODEC_ID_VORBIS)
+                        .then(|| vorbis_setup(extradata).unwrap_or(extradata).to_vec()),
                     sample_rate: set(par.sample_rate, 0),
                     sample_format: set(par.format, -1),
                     channel_layout: (layout.nb_channels != 0)
@@ -566,6 +569,24 @@ impl StreamParams {
     }
 }
 
+/// Xiph lacing gives the lengths of the identification and comment
+/// headers. Only the remaining setup header holds the codebooks.
+/// For other layouts compare the full header rather than guessing.
+fn vorbis_setup(data: &[u8]) -> Option<&[u8]> {
+    let mut rest = data.strip_prefix(&[2])?;
+    let mut skip = 0_usize;
+    for _ in 0..2 {
+        loop {
+            let &byte = rest.split_off_first()?;
+            skip = skip.checked_add(usize::from(byte))?;
+            if byte != 255 {
+                break;
+            }
+        }
+    }
+    rest.get(skip..)?.strip_prefix(b"\x05vorbis")
+}
+
 impl AudioParams {
     fn unify(&mut self, got: &Self) -> Result<(), Mismatch> {
         unify(
@@ -589,6 +610,13 @@ impl AudioParams {
             same_channels,
             describe,
         )?;
+        if self.vorbis_setup != got.vorbis_setup {
+            return Err(Mismatch {
+                field: "extradata",
+                expected: "first Vorbis setup header".to_owned(),
+                got: "different Vorbis setup header".to_owned(),
+            });
+        }
         // A layout with an order names the channels that a bare count
         // leaves open.
         let unspec = |layout: &AVChannelLayout| layout.order == ffi::AV_CHANNEL_ORDER_UNSPEC;
@@ -712,6 +740,7 @@ mod tests {
             codec_type: ffi::AVMEDIA_TYPE_AUDIO,
             profile: None,
             media: MediaParams::Audio(AudioParams {
+                vorbis_setup: None,
                 sample_rate: Some(48_000),
                 sample_format: Some(ffi::AV_SAMPLE_FMT_S16),
                 channel_layout: AVChannelLayout::from_string(layout),
