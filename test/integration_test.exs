@@ -1326,6 +1326,29 @@ defmodule Exmpeg.IntegrationTest do
             }} = Exmpeg.concat([a, b], out)
   end
 
+  @tag :tmp_dir
+  test "concat rejects different Vorbis codebooks but accepts different comments", %{tmp_dir: dir} do
+    [a, b, c] =
+      for {quality, name} <- [{0, "first.webm"}, {0, "second.ogg"}, {8, "third.webm"}] do
+        path = Path.join(dir, name)
+
+        {_, 0} =
+          System.cmd(
+            "ffmpeg",
+            ~w(-v error -f lavfi -i sine=sample_rate=48000:d=1 -ac 2 -c:a libvorbis -q:a #{quality} #{path}),
+            env: %{}
+          )
+
+        path
+      end
+
+    out = Path.join(dir, "joined.webm")
+    assert {:ok, _} = Exmpeg.concat([a, b], out)
+
+    assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
+             Exmpeg.concat([a, c], out)
+  end
+
   test "concat joins inputs whose layout order or unprobed parameters are the only difference" do
     dir = Path.join(System.tmp_dir!(), "exmpeg_concat_unknown_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
