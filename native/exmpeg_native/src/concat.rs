@@ -12,7 +12,7 @@
 //! same codec id per stream index) and the same codec parameters: the
 //! same profile per stream, sample rate, sample format, and channel
 //! layout per audio stream, size, pixel format, sample aspect ratio, and
-//! H.264 or HEVC parameter sets per video stream, and the data of each
+//! H.264 or HEVC framing and parameter sets per video stream, and each
 //! attachment. A parameter that the probe left unset matches any value,
 //! and each input is checked against the first input that sets it.
 //! Mismatches return `:invalid_request`.
@@ -463,9 +463,9 @@ struct VideoParams {
     /// The output shows every input at the first input's ratio, so a
     /// later input with another one would play stretched.
     sample_aspect_ratio: Option<ffi::AVRational>,
-    /// Stream copy keeps only the first input's out-of-band parameter sets
-    /// (an avcC or hvcC record, version byte 1). Annex B extradata is left
-    /// out: those streams repeat their parameter sets in band.
+    /// For H.264 and HEVC, the absence of an avcC or hvcC record means
+    /// Annex B. Its start codes cannot mix with length-prefixed packets,
+    /// even when the parameter sets match.
     parameter_sets: Option<Vec<u8>>,
 }
 
@@ -635,13 +635,18 @@ impl VideoParams {
             |a, b| av_cmp_q(*a, *b) == 0,
             |sar| format!("{}:{}", sar.num, sar.den),
         )?;
-        unify(
-            "extradata",
-            &mut self.parameter_sets,
-            got.parameter_sets.as_ref(),
-            |a, b| a == b,
-            |sets| format!("{sets:02x?}"),
-        )
+        if self.parameter_sets != got.parameter_sets {
+            let show = |sets: &Option<Vec<u8>>| match sets {
+                Some(record) => format!("{record:02x?}"),
+                None => "Annex B".to_owned(),
+            };
+            return Err(Mismatch {
+                field: "extradata",
+                expected: show(&self.parameter_sets),
+                got: show(&got.parameter_sets),
+            });
+        }
+        Ok(())
     }
 }
 

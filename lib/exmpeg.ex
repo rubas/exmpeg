@@ -387,8 +387,9 @@ defmodule Exmpeg do
   and same codec id per stream index) and the same codec parameters: the
   same profile per stream, sample rate, sample format, and channel layout
   per audio stream, size, pixel format, sample aspect ratio, and
-  MP4-style H.264 or HEVC parameter sets per video stream, and the data
-  of each attachment, such as a font of a Matroska file. A parameter
+  H.264 or HEVC packet format and MP4-style parameter sets per video
+  stream, and the data of each attachment, such as a font in a Matroska
+  file. A parameter
   that the probe could not read matches any value, and each input is
   checked against the first input that has it. Every input is checked
   before the first packet is written. A mismatch returns
