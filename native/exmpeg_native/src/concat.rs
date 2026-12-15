@@ -302,8 +302,8 @@ fn process_input(
 
 /// Where the next packet of a stream decodes in one input, for a packet
 /// that comes without a dts. The first frame decodes `video_delay` frame
-/// steps before it shows, as the ffmpeg CLI predicts, and each later one
-/// a step after the one before it.
+/// steps before it shows, as the ffmpeg CLI predicts. Each later frame
+/// decodes one step later, but never past its pts.
 #[derive(Clone, Copy)]
 struct NextDts {
     dts: i64,
@@ -313,7 +313,8 @@ struct NextDts {
 impl NextDts {
     /// The dts of a packet that has none, at `pts` for `duration`.
     fn predict(next: Option<Self>, pts: i64, duration: i64, delay: i64) -> i64 {
-        next.map_or(pts - delay * duration, |next| next.dts)
+        // In an open GOP a frame can show before the first keyframe.
+        next.map_or(pts - delay * duration, |next| next.dts.min(pts))
     }
 
     /// The dts after a packet at `dts`. The step is the duration of the

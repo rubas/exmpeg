@@ -351,6 +351,25 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  @tag :tmp_dir
+  test "concat keeps the frames that show before the keyframe of an open GOP", %{tmp_dir: dir} do
+    # The second segment starts at 1040 ms in decode order. Its next
+    # frame shows at 960 ms, before the predicted dts of 1000 ms.
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc2=s=64x48:r=25:d=1.6 -c:v libx264) ++
+          ~w(-x264-params keyint=24:scenecut=0:open-gop=1:bframes=2:b-adapt=0:b-pyramid=1) ++
+          ~w(-f segment -segment_time 0.96 #{dir}/seg%d.mkv),
+        env: %{}
+      )
+
+    out = Path.join(dir, "joined.mkv")
+    assert {:ok, %{packets_written: 40}} = Exmpeg.concat(["#{dir}/seg0.mkv", "#{dir}/seg1.mkv"], out)
+    pts = out |> video_packet_pts_times() |> Enum.map(&round(&1 * 1000))
+    assert pts == Enum.to_list(0..1560//40)
+  end
+
   test "concat keeps subtitle lines that start together at one time" do
     # The muxer takes equal timestamps in a subtitle stream, but every
     # packet at or before the last one moved a tick past it, so each
