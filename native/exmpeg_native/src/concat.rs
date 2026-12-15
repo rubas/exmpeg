@@ -204,12 +204,6 @@ impl InputTiming {
             return Ok(timing);
         }
 
-        // Matroska segments can retain the source end timestamp as
-        // their duration. Use the end of the packets we actually write.
-        if timing.start != 0 {
-            timing.duration = 0;
-        }
-
         // In an open GOP the demuxer reports the first keyframe, but
         // frames decoded after it can show first. Read the reorder window
         // during the check pass so the copy needs no packet buffer.
@@ -222,10 +216,9 @@ impl InputTiming {
             })
             .collect();
         let mut pending = remaining.iter().copied().map(i64::from).sum::<i64>();
-        if pending == 0 {
-            return Ok(timing);
+        if pending > 0 {
+            timing.video_starts.resize(remaining.len(), None);
         }
-        timing.video_starts.resize(remaining.len(), None);
         while pending > 0 {
             cancel.check()?;
             let Some(packet) = input.read_packet()? else {
@@ -243,6 +236,12 @@ impl InputTiming {
                 let pts = av_rescale_q(packet.pts, input.streams()[idx].time_base, AV_TIME_BASE_Q);
                 timing.start = timing.start.min(pts);
             }
+        }
+
+        // Matroska segments can retain the source end timestamp as
+        // their duration. Use the end of the packets we actually write.
+        if timing.start != 0 {
+            timing.duration = 0;
         }
         Ok(timing)
     }
