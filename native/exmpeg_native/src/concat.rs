@@ -200,13 +200,15 @@ impl InputTiming {
             duration: input.duration,
             video_starts: Vec::new(),
         };
-        if timing.start <= 0 || input.iformat().name() != c"matroska,webm" {
+        if input.iformat().name() != c"matroska,webm" {
             return Ok(timing);
         }
 
         // Matroska segments can retain the source end timestamp as
         // their duration. Use the end of the packets we actually write.
-        timing.duration = 0;
+        if timing.start != 0 {
+            timing.duration = 0;
+        }
 
         // In an open GOP the demuxer reports the first keyframe, but
         // frames decoded after it can show first. Read the reorder window
