@@ -394,7 +394,9 @@ defmodule Exmpeg do
   file. A parameter
   that the probe could not read matches any value, and each input is
   checked against the first input that has it. Every input is checked
-  before the first packet is written. A mismatch returns
+  before the first packet is written. ASS and SSA subtitles must use
+  matching styles and rendering settings. Titles and comments can differ.
+  A mismatch returns
   `{:error, %Error{reason: :invalid_request}}` whose details name the
   `"field"`, and the `"stream"` index for a per-stream field.
 
