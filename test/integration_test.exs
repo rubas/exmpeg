@@ -1269,6 +1269,32 @@ defmodule Exmpeg.IntegrationTest do
             }} = Exmpeg.concat([unset, square, wide], out)
   end
 
+  @tag :tmp_dir
+  test "concat compares the bytes of cover pictures with the same name and size", %{tmp_dir: dir} do
+    [a, b] =
+      for color <- ~w(red blue) do
+        cover = Path.join(dir, "cover.jpg")
+        path = Path.join(dir, color <> ".mkv")
+        {_, 0} = System.cmd("ffmpeg", ~w(-v error -y -f lavfi -i color=#{color}:s=32x32 -frames:v 1 #{cover}), env: %{})
+
+        {_, 0} =
+          System.cmd(
+            "ffmpeg",
+            ~w(-v error -f lavfi -i testsrc2=s=64x48:r=10:d=1 -c:v libx264 -attach #{cover}) ++
+              ~w(-metadata:s:t filename=cover.jpg -metadata:s:t mimetype=image/jpeg #{path}),
+            env: %{}
+          )
+
+        path
+      end
+
+    out = Path.join(dir, "joined.mkv")
+    assert {:ok, _} = Exmpeg.concat([a, a], out)
+
+    assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "attachment", "stream" => "1"}}} =
+             Exmpeg.concat([a, b], out)
+  end
+
   test "concat rejects Matroska inputs whose attachments differ" do
     # Stream copy writes only the first input's attachments, so a second
     # input with another font joined without an error and lost its font.

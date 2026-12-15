@@ -480,8 +480,13 @@ impl StreamParams {
         let codecpar = stream.codecpar();
         let par: &AVCodecParameters = &codecpar;
         let set = |value: i32, unset: i32| (value != unset).then_some(value);
-        let extradata = ffi_helpers::extradata(par);
-        let media = match par.codec_type {
+        // FFmpeg reports Matroska covers as video. Compare them as
+        // attachments so a regular video with the same codec cannot match.
+        let (codec_type, extradata) = match ffi_helpers::attached_picture(stream) {
+            Some(picture) => (ffi::AVMEDIA_TYPE_ATTACHMENT, picture),
+            None => (par.codec_type, ffi_helpers::extradata(par)),
+        };
+        let media = match codec_type {
             ffi::AVMEDIA_TYPE_AUDIO => {
                 let layout = par.ch_layout();
                 MediaParams::Audio(AudioParams {
@@ -512,7 +517,7 @@ impl StreamParams {
         };
         Self {
             codec_id: par.codec_id,
-            codec_type: par.codec_type,
+            codec_type,
             profile: set(par.profile, ffi::AV_PROFILE_UNKNOWN),
             media,
         }

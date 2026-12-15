@@ -17,7 +17,7 @@ use std::ptr::NonNull;
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avfilter::AVFilterGraph;
-use rsmpeg::avformat::AVFormatContextOutput;
+use rsmpeg::avformat::{AVFormatContextOutput, AVStream};
 use rsmpeg::avutil::{AVAudioFifo, AVDictionary, AVDictionaryRef, AVFrame};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
@@ -59,6 +59,20 @@ pub(crate) fn codec_descriptor(
         let long_name = (!desc.long_name.is_null()).then(|| CStr::from_ptr(desc.long_name));
         Some((CStr::from_ptr(desc.name), long_name))
     }
+}
+
+/// FFmpeg puts a cover image in the stream's attached packet.
+pub(crate) fn attached_picture(stream: &AVStream) -> Option<&[u8]> {
+    if stream.disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as i32 == 0 {
+        return None;
+    }
+    let packet = &stream.attached_pic;
+    if packet.data.is_null() || packet.size <= 0 {
+        return Some(&[]);
+    }
+    // SAFETY: the stream owns this packet and its buffer of `size` bytes.
+    // The slice borrows the stream and cannot outlive it.
+    Some(unsafe { std::slice::from_raw_parts(packet.data, packet.size as usize) })
 }
 
 /// The out-of-band codec extradata of `params`, empty when it has none.
