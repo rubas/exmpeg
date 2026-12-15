@@ -351,6 +351,29 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  @tag :tmp_dir
+  test "concat rejects ASS tracks that define the same style differently", %{tmp_dir: dir} do
+    [a, b] =
+      for size <- [18, 48] do
+        {:memory,
+         """
+         [Script Info]
+         ScriptType: v4.00+
+
+         [V4+ Styles]
+         Format: Name, Fontname, Fontsize
+         Style: Default,Arial,#{size}
+
+         [Events]
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+         Dialogue: 0,0:00:00.20,0:00:01.00,Default,,0,0,0,,caption
+         """}
+      end
+
+    assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
+             Exmpeg.concat([a, b], Path.join(dir, "joined.mkv"))
+  end
+
   test "concat keeps subtitle lines that start together at one time" do
     # The muxer takes equal timestamps in a subtitle stream, but every
     # packet at or before the last one moved a tick past it, so each

@@ -391,7 +391,9 @@ defmodule Exmpeg do
   of each attachment, such as a font of a Matroska file. A parameter
   that the probe could not read matches any value, and each input is
   checked against the first input that has it. Every input is checked
-  before the first packet is written. A mismatch returns
+  before the first packet is written. ASS and SSA subtitles must use
+  the same script header so that each style name keeps its meaning.
+  A mismatch returns
   `{:error, %Error{reason: :invalid_request}}` whose details name the
   `"field"`, and the `"stream"` index for a per-stream field.
 

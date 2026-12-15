@@ -439,6 +439,8 @@ struct StreamParams {
 enum MediaParams {
     Audio(AudioParams),
     Video(VideoParams),
+    /// Dialogue packets refer to styles by name in the script header.
+    SubtitleScript(Vec<u8>),
     /// Stream copy writes only the first input's attachments, such as the
     /// fonts of its subtitles, so a later input with another font would
     /// lose it.
@@ -508,6 +510,11 @@ impl StreamParams {
                 data: extradata.to_vec(),
                 filename: filename(stream),
             },
+            ffi::AVMEDIA_TYPE_SUBTITLE
+                if matches!(par.codec_id, ffi::AV_CODEC_ID_ASS | ffi::AV_CODEC_ID_SSA) =>
+            {
+                MediaParams::SubtitleScript(extradata.to_vec())
+            }
             _ => MediaParams::Other,
         };
         Self {
@@ -548,6 +555,15 @@ impl StreamParams {
             i32::to_string,
         )?;
         match (&mut self.media, &got.media) {
+            (MediaParams::SubtitleScript(header), MediaParams::SubtitleScript(other))
+                if header != other =>
+            {
+                Err(Mismatch {
+                    field: "extradata",
+                    expected: "first subtitle script header".to_owned(),
+                    got: "different subtitle script header".to_owned(),
+                })
+            }
             (MediaParams::Audio(audio), MediaParams::Audio(got)) => audio.unify(got),
             (MediaParams::Video(video), MediaParams::Video(got)) => video.unify(got),
             (
