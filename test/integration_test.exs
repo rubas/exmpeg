@@ -376,8 +376,8 @@ defmodule Exmpeg.IntegrationTest do
 
   @tag :tmp_dir
   test "concat rejects ASS tracks that define the same style differently", %{tmp_dir: dir} do
-    [a, b, c] =
-      for {size, title} <- [{18, "Part one"}, {18, "Part two"}, {48, "Part two"}] do
+    [a, b, c, d] =
+      for {size, title, font} <- [{18, "One", "ABCD"}, {18, "Two", "ABCD"}, {48, "Two", "ABCD"}, {48, "Two", "BCDE"}] do
         {:memory,
          """
          [Script Info]
@@ -388,6 +388,10 @@ defmodule Exmpeg.IntegrationTest do
          Format: Name, Fontname, Fontsize
          Style: Default,Arial,#{size}
 
+         [Fonts]
+         fontname: Arial.ttf
+         #{font}
+
          [Events]
          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
          Dialogue: 0,0:00:00.20,0:00:01.00,Default,,0,0,0,,caption
@@ -397,8 +401,10 @@ defmodule Exmpeg.IntegrationTest do
     out = Path.join(dir, "joined.mkv")
     assert {:ok, _} = Exmpeg.concat([a, b], out)
 
-    assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
-             Exmpeg.concat([b, c], out)
+    for pair <- [[b, c], [c, d]] do
+      assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
+               Exmpeg.concat(pair, out)
+    end
   end
 
   test "concat joins a Matroska video whose first frames have different durations" do

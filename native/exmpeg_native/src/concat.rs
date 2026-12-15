@@ -440,7 +440,7 @@ enum MediaParams {
     Audio(AudioParams),
     Video(VideoParams),
     /// Dialogue packets refer to styles by name in the script header.
-    SubtitleStyles(Vec<Vec<u8>>),
+    SubtitleStyles(Vec<u8>),
     /// Stream copy writes only the first input's attachments, such as the
     /// fonts of its subtitles, so a later input with another font would
     /// lose it.
@@ -709,11 +709,12 @@ fn name_or_number(name: fn(i32) -> Option<&'static CStr>) -> impl Fn(&i32) -> St
 
 /// ASS and SSA also carry the title, comments and editor state in the
 /// header. Only keep the fields that define how dialogue is drawn.
-fn subtitle_styles(header: &[u8]) -> Vec<Vec<u8>> {
+fn subtitle_styles(header: &[u8]) -> Vec<u8> {
     const KEYS: &[&[u8]] = &[
         b"Style",
         b"Format",
         b"ScriptType",
+        b"Language",
         b"PlayResX",
         b"PlayResY",
         b"LayoutResX",
@@ -725,15 +726,23 @@ fn subtitle_styles(header: &[u8]) -> Vec<Vec<u8>> {
         b"Timer",
         b"Kerning",
     ];
-    header
-        .split(|&byte| byte == b'\n' || byte == b'\r')
+    let mut styles = Vec::new();
+    let mut embedded = false;
+    for line in header
+        .split(|&b| b == b'\n' || b == b'\r')
         .map(<[u8]>::trim_ascii)
-        .filter(|line| {
-            let key = line.split(|&byte| byte == b':').next().unwrap_or_default();
-            KEYS.iter().any(|name| key.eq_ignore_ascii_case(name))
-        })
-        .map(<[u8]>::to_vec)
-        .collect()
+    {
+        if line.starts_with(b"[") && line.ends_with(b"]") {
+            embedded =
+                line.eq_ignore_ascii_case(b"[Fonts]") || line.eq_ignore_ascii_case(b"[Graphics]");
+        }
+        let key = line.split(|&byte| byte == b':').next().unwrap_or_default();
+        if embedded || KEYS.iter().any(|name| key.eq_ignore_ascii_case(name)) {
+            styles.extend_from_slice(line);
+            styles.push(b'\n');
+        }
+    }
+    styles
 }
 
 /// The file name tag of an attachment stream, empty when it has none.
