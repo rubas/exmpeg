@@ -840,6 +840,7 @@ fn subtitle_styles(header: &[u8]) -> Vec<u8> {
     for line in header
         .split(|&b| b == b'\n' || b == b'\r')
         .map(<[u8]>::trim_ascii)
+        .filter(|line| !line.is_empty())
     {
         if line.eq_ignore_ascii_case(b"[Fonts]") || line.eq_ignore_ascii_case(b"[Graphics]") {
             embedded = true;
