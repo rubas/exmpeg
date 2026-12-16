@@ -401,7 +401,7 @@ defmodule Exmpeg.IntegrationTest do
   @tag :tmp_dir
   test "concat rejects ASS tracks that define the same style differently", %{tmp_dir: dir} do
     [a, b, c, d] =
-      for {size, title, font} <- [{18, "One", "ABCD"}, {18, "Two", "ABCD"}, {48, "Two", "ABCD"}, {48, "Two", "BCDE"}] do
+      for {size, title, font} <- [{18, "One", "[AB]"}, {18, "Two", "[AB]"}, {48, "Two", "[AB]"}, {48, "Two", "[BC]"}] do
         {:memory,
          """
          [Script Info]
