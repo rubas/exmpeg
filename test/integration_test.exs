@@ -1394,7 +1394,7 @@ defmodule Exmpeg.IntegrationTest do
   end
 
   @tag :tmp_dir
-  test "concat rejects different Vorbis codebooks but accepts different comments", %{tmp_dir: dir} do
+  test "concat checks Vorbis codebooks and block sizes but ignores comments", %{tmp_dir: dir} do
     [a, b, c] =
       for {quality, name} <- [{0, "first.webm"}, {0, "second.ogg"}, {8, "third.webm"}] do
         path = Path.join(dir, name)
@@ -1412,8 +1412,15 @@ defmodule Exmpeg.IntegrationTest do
     out = Path.join(dir, "joined.webm")
     assert {:ok, _} = Exmpeg.concat([a, b], out)
 
-    assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
-             Exmpeg.concat([a, c], out)
+    # Keep the setup packet but double the long block size from 2048 to 4096 samples.
+    [prefix, <<fields::binary-size(21), 0xB8, rest::binary>>] = a |> File.read!() |> :binary.split(<<1, "vorbis">>)
+    large = Path.join(dir, "large.webm")
+    File.write!(large, [prefix, <<1, "vorbis">>, fields, 0xC8, rest])
+
+    for incompatible <- [c, large] do
+      assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
+               Exmpeg.concat([a, incompatible], out)
+    end
   end
 
   test "concat joins inputs whose layout order or unprobed parameters are the only difference" do
