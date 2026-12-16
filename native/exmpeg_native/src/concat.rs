@@ -555,7 +555,7 @@ impl StreamParams {
                 let layout = par.ch_layout();
                 MediaParams::Audio(AudioParams {
                     vorbis_setup: (par.codec_id == ffi::AV_CODEC_ID_VORBIS)
-                        .then(|| vorbis_setup(extradata).unwrap_or(extradata).to_vec()),
+                        .then(|| vorbis_setup(extradata).unwrap_or_else(|| extradata.to_vec())),
                     sample_rate: set(par.sample_rate, 0),
                     sample_format: set(par.format, -1),
                     channel_layout: (layout.nb_channels != 0)
@@ -651,22 +651,20 @@ impl StreamParams {
     }
 }
 
-/// Xiph lacing gives the lengths of the identification and comment
-/// headers. Only the remaining setup header holds the codebooks.
-/// For other layouts compare the full header rather than guessing.
-fn vorbis_setup(data: &[u8]) -> Option<&[u8]> {
-    let mut rest = data.strip_prefix(&[2])?;
-    let mut skip = 0_usize;
-    for _ in 0..2 {
-        loop {
-            let &byte = rest.split_off_first()?;
-            skip = skip.checked_add(usize::from(byte))?;
-            if byte != 255 {
-                break;
-            }
+/// The 30-byte identification header packs both block sizes into byte 28.
+/// Skip the Xiph-laced comment and compare the sizes with the codebooks.
+fn vorbis_setup(data: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = data.strip_prefix(&[2, 30])?;
+    let mut skip = 30_usize;
+    loop {
+        let &byte = rest.split_off_first()?;
+        skip = skip.checked_add(usize::from(byte))?;
+        if byte != 255 {
+            break;
         }
     }
-    rest.get(skip..)?.strip_prefix(b"\x05vorbis")
+    let setup = rest.get(skip..)?.strip_prefix(b"\x05vorbis")?;
+    Some([&rest[28..29], setup].concat())
 }
 
 impl AudioParams {
@@ -695,8 +693,8 @@ impl AudioParams {
         if self.vorbis_setup != got.vorbis_setup {
             return Err(Mismatch {
                 field: "extradata",
-                expected: "first Vorbis setup header".to_owned(),
-                got: "different Vorbis setup header".to_owned(),
+                expected: "first Vorbis decoder settings".to_owned(),
+                got: "different Vorbis decoder settings".to_owned(),
             });
         }
         // A layout with an order names the channels that a bare count
