@@ -425,6 +425,9 @@ defmodule Exmpeg.IntegrationTest do
     out = Path.join(dir, "joined.mkv")
     assert {:ok, _} = Exmpeg.concat([a, b], out)
 
+    {:memory, ass} = a
+    assert {:ok, _} = Exmpeg.concat([a, {:memory, String.replace(ass, "\n", "\r\n")}], out)
+
     for pair <- [[b, c], [c, d]] do
       assert {:error, %Exmpeg.Error{reason: :invalid_request, details: %{"field" => "extradata"}}} =
                Exmpeg.concat(pair, out)
