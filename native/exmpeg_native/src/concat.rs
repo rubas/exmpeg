@@ -825,15 +825,30 @@ fn subtitle_styles(header: &[u8]) -> Vec<u8> {
         b"Timer",
         b"Kerning",
     ];
+    // Encoded bytes can form bracketed lines. Only a section name ends the payload.
+    const OTHER_SECTIONS: &[&[u8]] = &[
+        b"[Script Info]",
+        b"[V4 Styles]",
+        b"[V4+ Styles]",
+        b"[V4++ Styles]",
+        b"[Events]",
+        b"[Aegisub Project Garbage]",
+        b"[Aegisub Extradata]",
+    ];
     let mut styles = Vec::new();
     let mut embedded = false;
     for line in header
         .split(|&b| b == b'\n' || b == b'\r')
         .map(<[u8]>::trim_ascii)
     {
-        if line.starts_with(b"[") && line.ends_with(b"]") {
-            embedded =
-                line.eq_ignore_ascii_case(b"[Fonts]") || line.eq_ignore_ascii_case(b"[Graphics]");
+        if line.eq_ignore_ascii_case(b"[Fonts]") || line.eq_ignore_ascii_case(b"[Graphics]") {
+            embedded = true;
+        } else if embedded
+            && OTHER_SECTIONS
+                .iter()
+                .any(|name| line.eq_ignore_ascii_case(name))
+        {
+            embedded = false;
         }
         let key = line.split(|&byte| byte == b':').next().unwrap_or_default();
         if embedded || KEYS.iter().any(|name| key.eq_ignore_ascii_case(name)) {
