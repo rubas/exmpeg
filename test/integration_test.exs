@@ -375,6 +375,28 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  @tag :tmp_dir
+  test "concat keeps a shifted WebM frame with no packet duration", %{tmp_dir: dir} do
+    clip = Path.join(dir, "frame.webm")
+    out = Path.join(dir, "joined.webm")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc2=s=64x48:r=1:d=1 -c:v libvpx -output_ts_offset 1 #{clip}),
+        env: %{}
+      )
+
+    # Replace DefaultDuration with an equal-size EBML Void. Only the
+    # container end at 2 s tells us how long to show the frame at 1 s.
+    bytes = File.read!(clip)
+    frame = :binary.replace(bytes, <<0x23E383::24, 0x84, 1_000_000_000::32>>, <<0xEC, 0x86, 0::48>>)
+    assert frame != bytes
+    assert {:ok, stats} = Exmpeg.concat([{:memory, frame}, clip], out)
+    assert video_packet_pts_times(out) == [0.0, 1.0]
+    assert stats.duration_s == 2.0
+  end
+
   test "concat keeps subtitle lines that start together at one time" do
     # The muxer takes equal timestamps in a subtitle stream, but every
     # packet at or before the last one moved a tick past it, so each

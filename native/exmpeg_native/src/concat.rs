@@ -183,6 +183,7 @@ struct StreamEnd {
 struct InputTiming {
     start: i64,
     duration: i64,
+    matroska_end: Option<i64>,
     video_starts: Vec<Option<i64>>,
 }
 
@@ -198,6 +199,7 @@ impl InputTiming {
                 input.start_time
             },
             duration: input.duration,
+            matroska_end: None,
             video_starts: Vec::new(),
         };
         if input.iformat().name() != c"matroska,webm" {
@@ -241,6 +243,9 @@ impl InputTiming {
         // Matroska segments can retain the source end timestamp as
         // their duration. Use the end of the packets we actually write.
         if timing.start != 0 {
+            if timing.start > 0 && input.duration > timing.start {
+                timing.matroska_end = Some(input.duration);
+            }
             timing.duration = 0;
         }
         Ok(timing)
@@ -353,10 +358,15 @@ fn process_input(
             };
             let end = &mut ends[idx];
             end.dts = Some(packet.dts);
-            end.present = Some(
-                end.present
-                    .map_or(shown + duration, |p| p.max(shown + duration)),
-            );
+            let mut until = shown + duration;
+            // Without a packet duration the container may be our only
+            // record of the last frame's end. Shift it like a pts.
+            if packet.duration == 0
+                && let Some(stop) = timing.matroska_end
+            {
+                until = until.max(av_rescale_q(stop, AV_TIME_BASE_Q, out_tb) + offset);
+            }
+            end.present = Some(end.present.map_or(until, |p| p.max(until)));
         }
         packet.set_stream_index(idx as i32);
 
