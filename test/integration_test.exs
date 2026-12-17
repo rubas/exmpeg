@@ -389,12 +389,26 @@ defmodule Exmpeg.IntegrationTest do
 
     # Replace DefaultDuration with an equal-size EBML Void. Only the
     # container end at 2 s tells us how long to show the frame at 1 s.
-    bytes = File.read!(clip)
-    frame = :binary.replace(bytes, <<0x23E383::24, 0x84, 1_000_000_000::32>>, <<0xEC, 0x86, 0::48>>)
-    assert frame != bytes
+    frame = replace_default_duration(clip, <<0xEC, 0x86, 0::48>>)
     assert {:ok, stats} = Exmpeg.concat([{:memory, frame}, clip], out)
     assert video_packet_pts_times(out) == [0.0, 1.0]
     assert stats.duration_s == 2.0
+  end
+
+  @tag :tmp_dir
+  test "concat keeps the WebM end when codec delay puts the first frame before zero", %{tmp_dir: dir} do
+    clip = Path.join(dir, "frame.webm")
+    out = Path.join(dir, "joined.webm")
+
+    {_, 0} =
+      System.cmd("ffmpeg", ~w(-v error -f lavfi -i testsrc2=s=64x48:r=1:d=1 -c:v libvpx #{clip}), env: %{})
+
+    # Replace DefaultDuration with a 7 ms CodecDelay of the same size.
+    # The frame starts at -7 ms and only the container gives its end at 1 s.
+    frame = replace_default_duration(clip, <<0x56AA::16, 0x85, 7_000_000::40>>)
+    assert {:ok, stats} = Exmpeg.concat([{:memory, frame}, {:memory, frame}], out)
+    assert video_packet_pts_times(out) == [0.0, 1.007]
+    assert_in_delta stats.duration_s, 2.014, 0.0001
   end
 
   test "concat keeps subtitle lines that start together at one time" do
@@ -1661,6 +1675,13 @@ defmodule Exmpeg.IntegrationTest do
     msgs = drain_progress([])
     assert msgs != []
     assert List.last(msgs).op == "concat"
+  end
+
+  defp replace_default_duration(clip, element) do
+    bytes = File.read!(clip)
+    frame = :binary.replace(bytes, <<0x23E383::24, 0x84, 1_000_000_000::32>>, element)
+    assert frame != bytes
+    frame
   end
 
   # A `seconds`-long VP8 webm muxed to a pipe. Writing to a non-seekable
