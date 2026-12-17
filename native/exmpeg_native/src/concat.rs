@@ -243,7 +243,7 @@ impl InputTiming {
         // Matroska segments can retain the source end timestamp as
         // their duration. Use the end of the packets we actually write.
         if timing.start != 0 {
-            if timing.start > 0 && input.duration > timing.start {
+            if input.duration > timing.start.max(0) {
                 timing.matroska_end = Some(input.duration);
             }
             timing.duration = 0;
