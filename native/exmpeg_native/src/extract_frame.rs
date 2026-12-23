@@ -19,6 +19,7 @@ use crate::atomic_output;
 use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::input::start_in_tb;
+use crate::video::{pick_pix_fmt, resolve_target_size};
 
 #[derive(Debug, Default, NifMap)]
 pub(crate) struct ExtractFrameOpts {
@@ -101,8 +102,9 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
             .with_detail("codec_id", format!("{encoder_codec_id:?}"))
     })?;
 
-    let (target_w, target_h) = resolve_target_size(decoder.width, decoder.height, opts);
-    let encoder_pix_fmt = pick_encoder_pix_fmt(&encoder_codec, decoder.pix_fmt);
+    let (target_w, target_h) =
+        resolve_target_size(decoder.width, decoder.height, opts.width, opts.height);
+    let encoder_pix_fmt = pick_pix_fmt(&encoder_codec, decoder.pix_fmt);
 
     // Capture the source pts before transferring ownership into
     // `scale_frame` — the returned frame preserves it, but reporting it
@@ -375,45 +377,6 @@ fn pick_image_codec(output_path: &Path) -> Result<ffi::AVCodecID, NativeError> {
             "output path must have a recognised image extension (.jpg, .png, .bmp, .webp)",
         )),
     }
-}
-
-fn pick_encoder_pix_fmt(codec: &rsmpeg::avcodec::AVCodecRef<'static>, src: i32) -> i32 {
-    if let Some(fmts) = codec.pix_fmts() {
-        if fmts.contains(&src) {
-            return src;
-        }
-        if let Some(first) = fmts.first() {
-            return *first;
-        }
-    }
-    src
-}
-
-fn resolve_target_size(src_w: i32, src_h: i32, opts: &ExtractFrameOpts) -> (i32, i32) {
-    match (opts.width, opts.height) {
-        (Some(w), Some(h)) => (round_even(w), round_even(h)),
-        (Some(w), None) => {
-            let scaled = (i64::from(w) * i64::from(src_h) / i64::from(src_w.max(1))) as i32;
-            (round_even(w), round_even(scaled))
-        }
-        (None, Some(h)) => {
-            let scaled = (i64::from(h) * i64::from(src_w) / i64::from(src_h.max(1))) as i32;
-            (round_even(scaled), round_even(h))
-        }
-        // No resize requested: still snap the source dimensions to
-        // even values. Encoders targeting yuv420p (the default pix_fmt
-        // for h264 / jpeg / png) reject odd width or height, which
-        // happens with a few oddly-cropped source files in the wild.
-        (None, None) => (round_even(src_w), round_even(src_h)),
-    }
-}
-
-#[inline]
-fn round_even(n: i32) -> i32 {
-    // Round down to the nearest even value, clamping to 2 for inputs
-    // <= 1. `1 & !1` is 0 (which is an invalid video dimension), so the
-    // guard must catch 1 as well as 0 and negative values.
-    if n <= 1 { 2 } else { n & !1 }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -577,8 +577,7 @@ defmodule Exmpeg do
   end
 
   defp normalize_tags(nil), do: nil
-  defp normalize_tags(tags) when is_map(tags), do: Enum.map(tags, fn {k, v} -> {to_string(k), to_string(v)} end)
-  defp normalize_tags(tags) when is_list(tags), do: Enum.map(tags, fn {k, v} -> {to_string(k), to_string(v)} end)
+  defp normalize_tags(tags), do: Enum.to_list(tags)
 
   defp build_extract_frame_opts(opts) do
     %{

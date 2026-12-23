@@ -19,7 +19,7 @@ use rsmpeg::avformat::{AVFormatContextInput, AVIOContextContainer, AVIOContextCu
 use rsmpeg::avutil::{AVDictionary, AVMem, av_rescale_q, ra};
 use rsmpeg::ffi;
 use rustler::types::tuple::get_tuple;
-use rustler::{Binary, Decoder, Env, NifResult, Resource, ResourceArc, Term};
+use rustler::{Binary, Decoder, NifResult, Resource, ResourceArc, Term};
 
 use crate::errors::NativeError;
 
@@ -264,16 +264,6 @@ fn open_avio(bytes: SharedBytes) -> Result<AVFormatContextInput, NativeError> {
 // without trickling 4 KiB reads, small enough to stay light. libavformat
 // is free to swap this out internally; the size is just an initial hint.
 const IO_BUF_LEN: usize = 64 * 1024;
-
-/// Lightweight `Env<'_>`-based decoding for callers that already hold
-/// the env (e.g. when we want to construct an `InputSource` outside the
-/// derive macros). Currently unused but kept so the symbol exists in
-/// case we need it from custom NIF entry points.
-#[allow(dead_code)]
-pub(crate) fn decode_in<'a>(env: Env<'a>, term: Term<'a>) -> NifResult<InputSource> {
-    let _ = env;
-    InputSource::decode(term)
-}
 
 /// Where an input starts, in the time base `tb`. An MPEG-TS capture starts
 /// well after zero. `start_time` is the container's, in `AV_TIME_BASE`
