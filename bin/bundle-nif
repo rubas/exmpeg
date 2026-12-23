@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Packs the NIF with every library it loads that the OS does not bring, so a
+# host needs no FFmpeg and no codec package.
+#
+# usage: bundle-nif <built NIF> <name in the archive> <license file>...
+#
+# Writes <name in the archive>.tar.gz to the current folder. Each license file
+# goes into LICENSES-bundled.txt of the archive.
+set -euo pipefail
+
+src=$1 name=$2
+shift 2
+
+# The archive ships under the MIT package, so a new library needs a look at
+# its license before it goes on this list. All of these are LGPL, BSD or zlib.
+bundled='^lib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale|mp3lame|mpg123|opus|vpx|webp|webpmux|sharpyuv|z)\.'
+
+stage=$(mktemp -d)
+trap 'rm -rf -- "${stage:?}"' EXIT
+
+die() {
+  echo "::error::$*" >&2
+  exit 1
+}
+
+add() {
+  [[ $2 =~ $bundled ]] || die "The NIF loads $1, which bin/bundle-nif does not list"
+  cp -L "$1" "$stage/$2"
+  chmod u+w "$stage/$2"
+}
+
+# ldd lists the libraries of the libraries too.
+linux() {
+  local system='^(linux-vdso|ld-linux.*|libc|libm|libdl|libpthread|libgcc_s)\.so' report file floor
+  report=$(ldd "$stage/$name")
+  while read -r soname _ path _; do
+    [[ ${soname##*/} =~ $system ]] && continue
+    [ "$path" != not ] || die "$soname is missing on this machine"
+    add "$path" "$soname"
+  done <<< "$report"
+  for file in "$stage"/*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+  done
+
+  # With -r, ldd binds every symbol, as the BEAM does when it loads the NIF.
+  # Only the BEAM defines enif_*.
+  report=$(env -u LD_LIBRARY_PATH ldd -r "$stage/$name" 2>&1) || die "$report"
+  echo "$report"
+  if grep -E 'not found|undefined symbol' <<< "$report" | grep -v 'undefined symbol: enif_' >&2; then
+    die "The NIF does not load: it needs the libraries or symbols above"
+  fi
+  while read -r soname _ path _; do
+    [[ $path != /* || ${soname##*/} =~ $system || $path == "$stage"/* ]] || die "$soname loads from $path"
+  done <<< "$report"
+
+  # README.md promises this glibc.
+  floor=$(objdump -T "$stage"/lib* | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n1)
+  [ "$(printf '%s\n' GLIBC_2.35 "$floor" | sort -V | tail -n1)" = GLIBC_2.35 ] || die "The archive needs $floor"
+}
+
+# otool lists only the direct libraries, so walk them.
+darwin() {
+  local image=$1 from=$2 file=$stage/$1 id dep path base args
+  id=$(otool -D "$file" | tail -n1)
+  args=(-id "@loader_path/$image")
+  for dep in $(otool -L "$file" | awk 'NR > 1 {print $1}'); do
+    case "$dep" in
+      "$id" | /usr/lib/* | /System/Library/*) continue ;;
+      @*) path="$from/${dep##*/}" ;;
+      *) path=$dep ;;
+    esac
+    base=${dep##*/}
+    args+=(-change "$dep" "@loader_path/$base")
+    if [ ! -e "$stage/$base" ]; then
+      add "$path" "$base"
+      darwin "$base" "$(dirname "$path")"
+    fi
+  done
+  install_name_tool "${args[@]}" "$file"
+  # A changed image loses its signature, and Apple silicon runs none without.
+  codesign --force --sign - "$file"
+  otool -L "$file"
+}
+
+cp "$src" "$stage/$name"
+if [ "$(uname)" = Darwin ]; then
+  darwin "$name" "$(dirname "$src")"
+  # The BEAM binds every symbol of the NIF when it loads it, and only the
+  # enif_* functions come from the BEAM. macOS leaves a symbol that no library
+  # defines to that load.
+  if nm -m -u "$stage/$name" | grep 'dynamically looked up' | grep -v ' _enif_' >&2; then
+    die "The NIF does not load: it needs the symbols above"
+  fi
+else
+  linux
+fi
+
+for file in "$@"; do
+  printf '===== %s/%s =====\n\n' "$(basename "$(dirname "$file")")" "$(basename "$file")"
+  cat "$file"
+  echo
+done > "$stage/LICENSES-bundled.txt"
+
+ls -l "$stage"
+# Without the stage folder itself, whose 0700 mode would reach priv/native.
+(cd "$stage" && tar -czf "$OLDPWD/$name.tar.gz" -- *)
