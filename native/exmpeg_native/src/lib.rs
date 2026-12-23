@@ -133,7 +133,8 @@ fn nif_extract_frame(
     encode_result(env, result)
 }
 
-/// Decodes the best audio stream and writes it as a 16-bit PCM WAV file.
+/// Decodes the best audio stream and writes it with the encoder that
+/// matches the output extension.
 #[rustler::nif(schedule = "DirtyCpu")]
 #[allow(clippy::needless_pass_by_value)] // Rustler decodes NIF args by value.
 fn nif_extract_audio(

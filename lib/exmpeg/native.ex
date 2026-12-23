@@ -52,7 +52,7 @@ defmodule Exmpeg.Native do
   @spec extract_frame(input_source(), String.t(), map()) :: {:ok, map()} | {:error, map()}
   def extract_frame(input, output, opts), do: nif_extract_frame(input, output, opts)
 
-  @doc "Decodes the best audio stream and writes it as a 16-bit PCM WAV."
+  @doc "Decodes the best audio stream and encodes it for the output extension."
   @spec extract_audio(input_source(), String.t(), map()) :: {:ok, map()} | {:error, map()}
   def extract_audio(input, output, opts), do: nif_extract_audio(input, output, opts)
 

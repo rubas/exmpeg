@@ -35,6 +35,21 @@ defmodule Exmpeg do
   - `transcode/3` - per-stream re-encode with codec, bitrate, scale,
     fps and filter selection.
 
+  ## Progress
+
+  `remux/3`, `extract_audio/3`, `concat/3`, and `transcode/3` take a
+  `:progress` pid of the local node. It gets this message at most every
+  100 ms, and once more when the call succeeds:
+
+      {:exmpeg_progress,
+       %{op: "transcode", packets_written: 312, current_pts_s: 1.5, total_duration_s: 2.04}}
+
+  `:op` is the name of the function. `:current_pts_s` is the position in
+  seconds: in the input for `remux/3` and `transcode/3`, in the output for
+  the other two. `:total_duration_s` is the duration of the input, or
+  `0.0` when the container does not say it. `concat/3` always sends
+  `0.0`, and one message per input at most.
+
   ## Output atomicity
 
   Operations that write to disk (`remux/3`, `extract_frame/3`,
@@ -256,6 +271,13 @@ defmodule Exmpeg do
     cut follows decode order, like `ffmpeg -t -c copy`: a video stream
     with B-frames keeps its last reorder group whole, so it can end a few
     frames past the window.
+  - `:drop_audio` / `:drop_video` / `:drop_subtitles` - `true` leaves out
+    every track of that kind, like `ffmpeg -an` / `-vn` / `-sn`.
+  - `:tags` - metadata of the output container, such as
+    `%{"title" => "Demo"}`, as a map or a list of string pairs. The
+    container tags of the input are not copied.
+  - `:progress` - a pid that gets progress messages, see "Progress" in
+    the module docs.
 
   ## Returns
 
@@ -354,6 +376,8 @@ defmodule Exmpeg do
   - `:bitrate` - target bitrate in bps. Ignored by lossless codecs
     (`pcm_s16le`, `flac`); used as a quality hint for the lossy
     codecs.
+  - `:progress` - a pid that gets progress messages, see "Progress" in
+    the module docs.
 
   ## Returns
 
@@ -405,6 +429,11 @@ defmodule Exmpeg do
   PTS / DTS values move from each input's own start time to the
   cumulative duration of the preceding inputs, so the output starts at
   zero and has no gap at a join, like `ffmpeg -f concat`.
+
+  ## Options
+
+  - `:progress` - a pid that gets progress messages, see "Progress" in
+    the module docs.
 
   ## Returns
 
@@ -468,6 +497,13 @@ defmodule Exmpeg do
     (5.1, 7.1, ...) requires an explicit value rather than being silently
     downmixed, and returns `{:error, %Error{reason: :invalid_request}}`
     otherwise. Applies only when the audio stream is re-encoded.
+  - `:drop_audio` / `:drop_video` / `:drop_subtitles` - `true` leaves out
+    every track of that kind, like `ffmpeg -an` / `-vn` / `-sn`.
+  - `:tags` - metadata of the output container, such as
+    `%{"title" => "Demo"}`, as a map or a list of string pairs. The
+    container tags of the input are not copied.
+  - `:progress` - a pid that gets progress messages, see "Progress" in
+    the module docs.
 
   ## Returns
 

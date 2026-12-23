@@ -89,8 +89,15 @@ source. Check a Linux host with `ldd --version`.
 
 ## Build from source
 
-Set `EXMPEG_BUILD=1` before you compile. A source build links the FFmpeg on
-the host and needs:
+Set `EXMPEG_BUILD=1` before you compile, and add Rustler to your own deps.
+It is an optional dependency of exmpeg, so Mix does not fetch it for you:
+
+```elixir
+{:exmpeg, "~> 0.9"},
+{:rustler, ">= 0.37.0"}
+```
+
+A source build links the FFmpeg on the host and needs:
 
 - FFmpeg 9.x with its dev headers (`libavcodec-dev` and the others).
   `rsmpeg` finds them through `pkg-config`. Set `FFMPEG_PKG_CONFIG_PATH`

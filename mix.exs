@@ -66,7 +66,7 @@ defmodule Exmpeg.MixProject do
       # only needed for source builds (`EXMPEG_BUILD=1`) and during release
       # CI, so it is marked optional.
       {:rustler_precompiled, "~> 0.9"},
-      {:rustler, "~> 0.38.0", optional: true},
+      {:rustler, ">= 0.37.0", optional: true},
       {:credo, "~> 1.7.19", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4", only: [:dev, :test], runtime: false},
       {:ex_dna, "~> 1.5", only: [:dev, :test], runtime: false},
