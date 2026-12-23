@@ -13,6 +13,8 @@ mod atomic_output;
 mod audio;
 mod cancel;
 mod concat;
+#[cfg(all(test, target_os = "linux"))]
+mod enif_stubs;
 mod errors;
 mod extract_audio;
 mod extract_frame;
