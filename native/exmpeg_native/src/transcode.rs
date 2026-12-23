@@ -29,7 +29,8 @@ use crate::ffi_helpers;
 use crate::filter_io;
 use crate::input::start_in_tb;
 use crate::progress::ProgressEmitter;
-use crate::remux::{add_copy_stream, language_tag};
+use crate::remux::{add_copy_stream, language_tag, should_drop};
+use crate::video::{pick_pix_fmt, resolve_target_size};
 
 #[derive(Default, NifMap)]
 pub(crate) struct TranscodeOpts {
@@ -244,7 +245,7 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
         let codecpar = stream.codecpar();
         let codec_type = codecpar.codec_type;
 
-        if drop_codec_type(codec_type, drop_audio, drop_video, drop_subtitles) {
+        if should_drop(codec_type, drop_audio, drop_video, drop_subtitles) {
             // Stream is filtered out entirely; no pipeline entry means
             // packets read from this stream are dropped at dispatch
             // time.
@@ -771,7 +772,7 @@ fn process_video_packet(
         };
         *next_in_pts = pts + duration;
 
-        push_video_frame_through_graph(graph, Some(&frame))?;
+        push_video_frame_through_graph(graph, Some(frame))?;
         drain_filter_and_encode(graph, encoder, muxer, *out_idx, last_out_pts, cancel)?;
     }
 
@@ -788,13 +789,13 @@ fn process_video_packet(
 
 fn push_video_frame_through_graph(
     graph: &VideoFilterGraph,
-    frame: Option<&AVFrame>,
+    frame: Option<AVFrame>,
 ) -> Result<(), NativeError> {
     let mut src = graph
         .graph
         .get_filter(c"in")
         .ok_or_else(|| NativeError::new("runtime_error", "buffersrc context vanished"))?;
-    src.buffersrc_add_frame(frame.cloned(), None)
+    src.buffersrc_add_frame(frame, None)
         .map_err(NativeError::from)
 }
 
@@ -1027,56 +1028,6 @@ fn write_drained_packets(
         }
     }
     Ok(())
-}
-
-fn pick_pix_fmt(codec: &AVCodecRef<'static>, src: i32) -> i32 {
-    if let Some(fmts) = codec.pix_fmts() {
-        if fmts.contains(&src) {
-            return src;
-        }
-        if let Some(first) = fmts.first() {
-            return *first;
-        }
-    }
-    src
-}
-
-fn resolve_target_size(src_w: i32, src_h: i32, w: Option<i32>, h: Option<i32>) -> (i32, i32) {
-    let (w, h) = match (w, h) {
-        (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => {
-            let h = (i64::from(w) * i64::from(src_h) / i64::from(src_w.max(1))) as i32;
-            (w, h)
-        }
-        (None, Some(h)) => {
-            let w = (i64::from(h) * i64::from(src_w) / i64::from(src_h.max(1))) as i32;
-            (w, h)
-        }
-        (None, None) => (src_w, src_h),
-    };
-    (round_even(w), round_even(h))
-}
-
-#[inline]
-fn round_even(n: i32) -> i32 {
-    // Round down to the nearest even value, clamping to 2 for inputs
-    // <= 1. `1 & !1` is 0 (which is an invalid video dimension), so the
-    // guard must catch 1 as well as 0 and negative values.
-    if n <= 1 { 2 } else { n & !1 }
-}
-
-fn drop_codec_type(
-    codec_type: i32,
-    drop_audio: bool,
-    drop_video: bool,
-    drop_subtitles: bool,
-) -> bool {
-    match codec_type {
-        ffi::AVMEDIA_TYPE_AUDIO => drop_audio,
-        ffi::AVMEDIA_TYPE_VIDEO => drop_video,
-        ffi::AVMEDIA_TYPE_SUBTITLE => drop_subtitles,
-        _ => false,
-    }
 }
 
 impl StreamPipeline {

@@ -292,7 +292,12 @@ fn whole_micros(seconds: f64) -> f64 {
     (seconds * 1e6).round() / 1e6
 }
 
-fn should_drop(codec_type: i32, drop_audio: bool, drop_video: bool, drop_subtitles: bool) -> bool {
+pub(crate) fn should_drop(
+    codec_type: i32,
+    drop_audio: bool,
+    drop_video: bool,
+    drop_subtitles: bool,
+) -> bool {
     match codec_type {
         ffi::AVMEDIA_TYPE_AUDIO => drop_audio,
         ffi::AVMEDIA_TYPE_VIDEO => drop_video,

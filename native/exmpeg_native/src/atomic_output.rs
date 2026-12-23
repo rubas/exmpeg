@@ -201,7 +201,7 @@ fn partial_path_for(final_path: &Path, nonce: &str) -> PathBuf {
     let stem = final_path.file_stem().map(OsString::from);
     let ext = final_path.extension();
 
-    let mut name = match (stem, ext) {
+    let name = match (stem, ext) {
         (Some(stem), Some(ext)) => {
             let mut n = stem;
             n.push(".partial.");
@@ -218,9 +218,6 @@ fn partial_path_for(final_path: &Path, nonce: &str) -> PathBuf {
         }
         _ => OsString::from(format!(".partial.{nonce}")),
     };
-    if name.is_empty() {
-        name = OsString::from(format!(".partial.{nonce}"));
-    }
     match final_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
         _ => PathBuf::from(name),

@@ -26,6 +26,7 @@ mod progress;
 mod remux;
 mod transcode;
 mod version;
+mod video;
 
 use errors::NativeError;
 
