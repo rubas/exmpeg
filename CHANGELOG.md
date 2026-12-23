@@ -20,6 +20,9 @@
   track and its flags, such as default and forced. Before, a player saw
   every track without a language. An `.m4a` file with cover art now also
   copies to `.m4a`; before, it failed with `:unsupported`.
+- `extract_frame/3` finds the frame in a container without an index, such
+  as MPEG-TS and FLV. Before, the seek could land between two keyframes,
+  so it returned a later frame, or `:decode_error` near the end.
 - `remux/3` without `start_s` keeps the first AAC packet, which comes
   before zero. Before, the output lost its first 1024 samples.
 - A WAV file over 4 GiB is written as RF64. Before, its header had wrong

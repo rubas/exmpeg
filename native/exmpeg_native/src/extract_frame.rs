@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput};
-use rsmpeg::avutil::{AVDictionary, AVFrame, av_mul_q, ra};
+use rsmpeg::avutil::{AVDictionary, AVFrame, av_mul_q, av_rescale_q, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use rsmpeg::swscale::SwsContext;
@@ -79,15 +79,12 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
 
     let target_s = opts.timestamp_s.unwrap_or(0.0);
     let origin = start_in_tb(input.start_time, stream_time_base);
-    let target_pts = origin
-        + (target_s * f64::from(stream_time_base.den) / f64::from(stream_time_base.num)).round()
-            as i64;
+    let target_pts = origin.saturating_add(
+        (target_s * f64::from(stream_time_base.den) / f64::from(stream_time_base.num)).round()
+            as i64,
+    );
     if target_s > 0.0 {
-        input.seek(
-            video_index as i32,
-            target_pts,
-            ffi::AVSEEK_FLAG_BACKWARD as i32,
-        )?;
+        seek_to_keyframe(&mut input, video_index, origin, target_pts, &mut cancel)?;
     }
 
     let frame = decode_target_frame(
@@ -222,6 +219,63 @@ fn find_video_stream(
         )),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Seek to a keyframe at or before `target`. MPEG-TS has no index, so its
+/// demuxer stops at the target itself, inside a GOP. The decoder then skips
+/// to the next keyframe, or finds none before the end of the file. So step
+/// back, twice as far each time, until a keyframe comes before the target.
+/// Give up a second before `start`: the first keyframe decodes a few frames
+/// before it shows, and the seek goes by decode time.
+fn seek_to_keyframe(
+    input: &mut AVFormatContextInput,
+    video_index: usize,
+    start: i64,
+    target: i64,
+    cancel: &mut CancelGuard<'_>,
+) -> Result<(), NativeError> {
+    let seek = |input: &mut AVFormatContextInput, from: i64| {
+        let backward = ffi::AVSEEK_FLAG_BACKWARD as i32;
+        // FLV fails on a seek before its first index entry.
+        input
+            .seek(video_index as i32, from, backward)
+            .or_else(|_| input.seek(video_index as i32, start, backward))
+    };
+    let second = av_rescale_q(1, ra(1, 1), input.streams()[video_index].time_base);
+    let mut back: i64 = 0;
+    loop {
+        let from = target.saturating_sub(back);
+        seek(input, from)?;
+        let found = keyframe_comes_before(input, video_index, target, cancel)?;
+        if found || from <= start - second {
+            // The check read packets that the decoder needs.
+            return Ok(seek(input, from)?);
+        }
+        back = back.saturating_mul(2).max(second);
+    }
+}
+
+/// Whether the next keyframe of the video stream shows at or before `target`.
+fn keyframe_comes_before(
+    input: &mut AVFormatContextInput,
+    video_index: usize,
+    target: i64,
+    cancel: &mut CancelGuard<'_>,
+) -> Result<bool, NativeError> {
+    while let Some(packet) = input.read_packet()? {
+        cancel.check()?;
+        if packet.stream_index as usize == video_index
+            && packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0
+        {
+            let shown = if packet.pts == ffi::AV_NOPTS_VALUE {
+                packet.dts
+            } else {
+                packet.pts
+            };
+            return Ok(shown <= target);
+        }
+    }
+    Ok(false)
 }
 
 fn decode_target_frame(

@@ -84,8 +84,6 @@ pub(crate) struct TranscodeStats {
 /// The output container after its header, and what it holds so far.
 struct Muxer {
     output: AVFormatContextOutput,
-    /// The time base the muxer chose for each stream.
-    time_bases: Vec<ffi::AVRational>,
     packets_written: u64,
     /// The latest end of a packet or an encoded frame, in seconds.
     end_s: f64,
@@ -107,7 +105,9 @@ impl Muxer {
         if shown != ffi::AV_NOPTS_VALUE {
             self.extend_to(shown + packet.duration, tb);
         }
-        packet.rescale_ts(tb, self.time_bases[out_idx as usize]);
+        // The muxer can change the time base we asked for in its header.
+        let out_tb = self.output.streams()[out_idx as usize].time_base;
+        packet.rescale_ts(tb, out_tb);
         packet.set_stream_index(out_idx);
         self.output.interleaved_write_frame(&mut packet)?;
         self.packets_written += 1;
@@ -131,11 +131,7 @@ struct VideoFilterGraph {
 }
 
 enum StreamPipeline {
-    Copy {
-        in_idx: usize,
-        out_idx: i32,
-        in_tb: ffi::AVRational,
-    },
+    Copy { in_idx: usize, out_idx: i32 },
     Video(VideoPipeline),
     Audio(AudioPipeline),
 }
@@ -247,7 +243,6 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
     for (in_idx, stream) in input.streams().iter().enumerate() {
         let codecpar = stream.codecpar();
         let codec_type = codecpar.codec_type;
-        let in_tb = stream.time_base;
 
         if drop_codec_type(codec_type, drop_audio, drop_video, drop_subtitles) {
             // Stream is filtered out entirely; no pipeline entry means
@@ -262,7 +257,6 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                 StreamPipeline::Copy {
                     in_idx,
                     out_idx: add_copy_stream(&mut output, stream),
-                    in_tb,
                 }
             }
             Some(Reencode::Video(codec)) => {
@@ -303,7 +297,6 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
     atomic_output::write_header(&mut output)?;
 
     let mut muxer = Muxer {
-        time_bases: output.streams().iter().map(|s| s.time_base).collect(),
         output,
         packets_written: 0,
         end_s: 0.0,
@@ -341,8 +334,8 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
         };
 
         match pipeline {
-            StreamPipeline::Copy { out_idx, in_tb, .. } => {
-                muxer.write(packet, *in_tb, *out_idx)?;
+            StreamPipeline::Copy { out_idx, .. } => {
+                muxer.write(packet, in_tb, *out_idx)?;
             }
             StreamPipeline::Video(video) => {
                 process_video_packet(video, Some(&packet), &mut muxer, &mut cancel)?;

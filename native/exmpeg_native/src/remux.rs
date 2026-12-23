@@ -107,10 +107,13 @@ pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStre
     out_stream.index
 }
 
-/// The language of `stream` as the only tag, `None` when it has none.
+/// The language of `stream` as the only tag, `None` when it has none. MP4
+/// says `und` for that, and in Ogg it would override the caller's `:tags`.
 pub(crate) fn language_tag(stream: &AVStream) -> Option<AVDictionary> {
     let tags = stream.metadata()?;
-    let language = tags.get(c"language", None, 0)?;
+    let language = tags
+        .get(c"language", None, 0)
+        .filter(|tag| tag.value() != c"und")?;
     Some(AVDictionary::new(c"language", language.value(), 0))
 }
 
@@ -183,7 +186,9 @@ pub(crate) fn remux<Q: AsRef<Path>>(
     atomic_output::write_header(&mut output).map_err(crate::errors::classify_write_header_error)?;
 
     let start_s = opts.start_s.unwrap_or(0.0);
-    let end_s = opts.duration_s.map(|d| start_s + d);
+    // In whole microseconds, as in the ffmpeg CLI: 0.1 + 0.2 is a little
+    // more than 0.3 and would let the packet at 0.3 s in.
+    let end_s = opts.duration_s.map(|d| ((start_s + d) * 1e6).round() / 1e6);
 
     let mut packets_written: u64 = 0;
     let mut packets_dropped: u64 = 0;

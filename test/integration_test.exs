@@ -154,7 +154,8 @@ defmodule Exmpeg.IntegrationTest do
 
   @tag :tmp_dir
   test "remux and extract_frame count seconds from the start of an input that starts late", %{tmp_dir: dir} do
-    # Ten frames a second for 4 s. FFmpeg starts MPEG-TS at 1.4 s.
+    # Ten frames a second for 4 s in one GOP. FFmpeg starts MPEG-TS at
+    # 1.4 s, and a seek in it stops inside the GOP.
     for {name, offset, start} <- [{"ten.mkv", 10, 10.0}, {"capture.ts", 0, 1.4}] do
       src = Path.join(dir, name)
       cut = Path.join(dir, "cut.mkv")
@@ -163,17 +164,47 @@ defmodule Exmpeg.IntegrationTest do
       {_, 0} =
         System.cmd(
           "ffmpeg",
-          ~w(-v error -f lavfi -i testsrc2=s=64x48:r=10:d=4 -c:v libx264 -bf 0 -g 5 -output_ts_offset #{offset} #{src}),
+          ~w(-v error -f lavfi -i testsrc2=s=64x48:r=10:d=4 -c:v libx264 -bf 0 -output_ts_offset #{offset} #{src}),
           env: %{}
         )
 
-      for {opts, first} <- [{[duration_s: 1], 0.0}, {[start_s: 2, duration_s: 1], 2.0}] do
-        assert {:ok, %{packets_written: 10}} = Exmpeg.remux(src, cut, opts)
+      cuts = [
+        {[duration_s: 1], 0.0, 10},
+        {[start_s: 2, duration_s: 1], 2.0, 10},
+        {[start_s: 0.1, duration_s: 0.2], 0.1, 2}
+      ]
+
+      for {opts, first, frames} <- cuts do
+        assert {:ok, %{packets_written: ^frames}} = Exmpeg.remux(src, cut, opts)
         assert_in_delta hd(video_packet_pts_times(cut)), start + first, 0.002
       end
 
-      assert {:ok, stats} = Exmpeg.extract_frame(src, frame, timestamp_s: 3)
-      assert_in_delta stats.timestamp_s, 3.0, 0.001
+      for seconds <- [0.5, 3.7] do
+        assert {:ok, stats} = Exmpeg.extract_frame(src, frame, timestamp_s: seconds)
+        assert_in_delta stats.timestamp_s, seconds, 0.001
+      end
+    end
+  end
+
+  @tag :tmp_dir
+  test "extract_frame finds the frame in MPEG-TS and FLV files with B-frames", %{tmp_dir: dir} do
+    # Without an index the seek stopped between two keyframes and returned
+    # a later frame, or none past the last keyframe.
+    for ext <- ~w(ts flv) do
+      src = Path.join(dir, "src.#{ext}")
+
+      {_, 0} =
+        System.cmd(
+          "ffmpeg",
+          ~w(-v error -f lavfi -i testsrc2=s=64x48:r=10:d=6 -c:v libx264 -bf 3 -g 20 #{src}),
+          env: %{}
+        )
+
+      # A time past the end gives the last frame.
+      for {seconds, frame} <- [{0.5, 0.5}, {3.7, 3.7}, {5.9, 5.9}, {100, 5.9}] do
+        assert {:ok, stats} = Exmpeg.extract_frame(src, Path.join(dir, "f.png"), timestamp_s: seconds)
+        assert_in_delta stats.timestamp_s, frame, 0.001
+      end
     end
   end
 
@@ -1126,7 +1157,7 @@ defmodule Exmpeg.IntegrationTest do
   end
 
   @tag :tmp_dir
-  test "every copied or re-encoded track keeps its language and flags", %{tmp_dir: dir} do
+  test "every copied or re-encoded track keeps its language and flags", %{clip: clip, tmp_dir: dir} do
     src = Path.join(dir, "src.mkv")
     srt = Path.join(dir, "forced.srt")
     File.write!(srt, "1\n00:00:00,100 --> 00:00:00,900\nHallo\n")
@@ -1153,6 +1184,12 @@ defmodule Exmpeg.IntegrationTest do
       # Default flag, forced flag, language.
       assert {name, track_labels(out)} == {name, ["0,0,ger", "1,0,fre", "0,1,eng"]}
     end
+
+    # The MP4 track says `und`. In Ogg that replaced the caller's tag.
+    ogg = Path.join(dir, "tagged.ogg")
+    opts = [audio_codec: "libopus", drop_video: true, tags: %{"language" => "ita"}]
+    assert {:ok, _} = Exmpeg.transcode(clip, ogg, opts)
+    assert track_labels(ogg) == ["0,0,ita"]
   end
 
   @tag :tmp_dir
