@@ -34,6 +34,8 @@
 
 ### Changed
 
+- The NIF uses rustler 0.39, which catches a panic in a resource
+  callback, so it can no longer crash the BEAM.
 - CI uses OTP 29.2 (was 29.1.3), which fixes GHSA-c27v-55x7-wfvf in
   `public_key` and six other OTP advisories.
 
