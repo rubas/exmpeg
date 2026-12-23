@@ -1207,6 +1207,20 @@ defmodule Exmpeg.IntegrationTest do
     opts = [audio_codec: "libopus", drop_video: true, tags: %{"language" => "ita"}]
     assert {:ok, _} = Exmpeg.transcode(clip, ogg, opts)
     assert track_labels(ogg) == ["0,0,ita"]
+
+    # So did the language of a track that has one.
+    german = Path.join(dir, "german.ogg")
+    assert {:ok, _} = Exmpeg.transcode(src, german, audio_codec: "libopus", drop_subtitles: true)
+    assert track_labels(german) == ["0,0,ger", "0,0,fre"]
+
+    for {name, run} <- [
+          transcode: &Exmpeg.transcode(src, &1, [drop_subtitles: true] ++ opts),
+          remux: &Exmpeg.remux(german, &1, tags: %{"language" => "ita"})
+        ] do
+      out = Path.join(dir, "tagged-#{name}.ogg")
+      assert {:ok, _} = run.(out)
+      assert {name, track_labels(out)} == {name, ["0,0,ita", "0,0,ita"]}
+    end
   end
 
   @tag :tmp_dir

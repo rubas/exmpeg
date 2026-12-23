@@ -7,6 +7,8 @@
 - `probe/1` works in a source build against an FFmpeg that was configured
   with `--enable-small`, and returns `long_name: nil`. Before, it crashed
   the BEAM.
+- A `language` in `:tags` counts again for an Ogg output of `remux/3` and
+  `transcode/3`. In 0.10.0, the language of the input's track replaced it.
 
 ## 0.10.0 - 2026-12-23
 
