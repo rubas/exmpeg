@@ -10,7 +10,7 @@ call returns plain Elixir structs and maps.
 ```elixir
 def deps do
   [
-    {:exmpeg, "~> 0.9"}
+    {:exmpeg, "~> 0.10"}
   ]
 end
 ```
@@ -93,7 +93,7 @@ Set `EXMPEG_BUILD=1` before you compile, and add Rustler to your own deps.
 It is an optional dependency of exmpeg, so Mix does not fetch it for you:
 
 ```elixir
-{:exmpeg, "~> 0.9"},
+{:exmpeg, "~> 0.10"},
 {:rustler, ">= 0.37.0"}
 ```
 
