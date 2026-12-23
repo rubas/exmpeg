@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Breaking: `start_s` of `remux/3` and `timestamp_s` of
+  `extract_frame/3` count from the start of the input, like
+  `ffmpeg -ss`, and so does the `timestamp_s` that `extract_frame/3`
+  returns. Before, they were raw timestamps, so `duration_s: 1` on an
+  MPEG-TS file that starts at 1.4 s wrote an empty file and still
+  returned `{:ok, _}`. Nothing changes for an input that starts at zero.
+- `duration_s` in the result of `transcode/3` is where the output ends.
+  Before, it was the duration of the input, also when a `:video_filter`
+  such as `setpts=2*PTS` made the output longer.
+
+### Fixed
+
+- `remux/3`, `concat/3`, and `transcode/3` keep the language of each
+  track and its flags, such as default and forced. Before, a player saw
+  every track without a language. An `.m4a` file with cover art now also
+  copies to `.m4a`; before, it failed with `:unsupported`.
+- `remux/3` without `start_s` keeps the first AAC packet, which comes
+  before zero. Before, the output lost its first 1024 samples.
+- A WAV file over 4 GiB is written as RF64. Before, its header had wrong
+  sizes and the call still returned `{:ok, _}`. A smaller file stays a
+  normal WAV and has 36 more bytes in its header.
+- `transcode/3` to `libopus` works from 44.1 kHz audio without
+  `:sample_rate`. It picks the closest rate that the encoder accepts, as
+  `extract_audio/3` does. Before, it failed with `:io_error`.
+- A `:progress` process or an `Exmpeg.Buffer` of another node returns
+  `:invalid_request`. Before, the call raised.
+- `extract_frame/3` no longer replaces the destination when its caller
+  died while a large image was encoded.
+
 ## 0.9.0 - 2026-12-23
 
 ### Fixed

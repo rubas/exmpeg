@@ -248,9 +248,10 @@ defmodule Exmpeg do
 
   ## Options
 
-  - `:start_s` - drop packets whose pts is earlier than this offset (in
-    seconds). The result is not keyframe-aligned: video that does not
-    start on a keyframe will be unplayable until the next keyframe.
+  - `:start_s` - drop packets whose pts is earlier than this offset, in
+    seconds from the start of the input, like `ffmpeg -ss`. The result
+    is not keyframe-aligned: video that does not start on a keyframe will
+    be unplayable until the next keyframe.
   - `:duration_s` - stop after this many seconds past `:start_s`. The
     cut follows decode order, like `ffmpeg -t -c copy`: a video stream
     with B-frames keeps its last reorder group whole, so it can end a few
@@ -292,11 +293,12 @@ defmodule Exmpeg do
 
   ## Options
 
-  - `:timestamp_s` - capture point in seconds (default `0.0`). The
-    decoder seeks to the preceding keyframe and decodes forward, so the
-    actually-returned timestamp may be a few hundred milliseconds early
-    or late depending on the GOP structure. The exact pts of the
-    returned frame is reported in the result map.
+  - `:timestamp_s` - capture point in seconds from the start of the
+    input, like `ffmpeg -ss` (default `0.0`). The decoder seeks to the
+    preceding keyframe and decodes forward, so the actually-returned
+    timestamp may be a few hundred milliseconds early or late depending
+    on the GOP structure. The result map reports the exact pts of the
+    returned frame, also from the start of the input.
   - `:width` / `:height` - resize to this size in pixels. When only one
     dimension is given the other is computed to preserve the source
     aspect ratio. Both are rounded down to the nearest even value so the
@@ -458,7 +460,9 @@ defmodule Exmpeg do
     section "Untrusted input" lists what the check covers. A chain that
     changes the frame size mid-stream, such as `scale` with `eval=frame`,
     returns `{:error, %Exmpeg.Error{reason: :unsupported}}`.
-  - `:sample_rate` - target audio sample rate in Hz.
+  - `:sample_rate` - target audio sample rate in Hz (default: source).
+    An encoder that accepts only fixed rates, such as `libopus`, gets the
+    closest one.
   - `:channels` - `1` (mono) or `2` (stereo). A mono or stereo source is
     carried through when omitted; a source with more than 2 channels
     (5.1, 7.1, ...) requires an explicit value rather than being silently
@@ -473,6 +477,9 @@ defmodule Exmpeg do
         packets_written: 312,
         duration_s: 2.04
       }
+
+  `duration_s` is where the last track of the output ends, so a filter
+  such as `setpts` changes it.
   """
   @spec transcode(input_source(), Path.t(), [transcode_opt()]) ::
           {:ok, transcode_stats()} | {:error, Error.t()}
@@ -645,7 +652,7 @@ defmodule Exmpeg do
   @spec validate_input(any(), atom()) :: :ok | {:error, Error.t()}
   defp validate_input(path, name) when is_binary(path), do: validate_non_empty_string(path, name)
 
-  defp validate_input(%Buffer{ref: ref}, _name) when is_reference(ref), do: :ok
+  defp validate_input(%Buffer{ref: ref}, _name) when is_reference(ref) and node(ref) == node(), do: :ok
 
   defp validate_input({:memory, bytes}, name) when is_binary(bytes) do
     if byte_size(bytes) == 0 do
@@ -659,7 +666,7 @@ defmodule Exmpeg do
     {:error,
      Error.new(
        :invalid_request,
-       "#{name} must be a path string, {:memory, binary}, or an Exmpeg.Buffer"
+       "#{name} must be a path string, {:memory, binary}, or an Exmpeg.Buffer of this node"
      )}
   end
 
@@ -677,12 +684,12 @@ defmodule Exmpeg do
       drop_video: &is_boolean/1,
       drop_subtitles: &is_boolean/1,
       tags: &tags?/1,
-      progress: &is_pid/1
+      progress: &local_pid?/1
     }
   end
 
   defp concat_validators do
-    %{progress: &is_pid/1}
+    %{progress: &local_pid?/1}
   end
 
   defp extract_frame_validators do
@@ -698,7 +705,7 @@ defmodule Exmpeg do
       sample_rate: &sample_rate?/1,
       channels: &channel_count?/1,
       bitrate: &bitrate?/1,
-      progress: &is_pid/1
+      progress: &local_pid?/1
     }
   end
 
@@ -718,7 +725,7 @@ defmodule Exmpeg do
       drop_video: &is_boolean/1,
       drop_subtitles: &is_boolean/1,
       tags: &tags?/1,
-      progress: &is_pid/1
+      progress: &local_pid?/1
     }
   end
 
@@ -764,6 +771,9 @@ defmodule Exmpeg do
       end
     end)
   end
+
+  # The NIF can send only to a process on its own node.
+  defp local_pid?(v), do: is_pid(v) and node(v) == node()
 
   defp channel_count?(v), do: is_integer(v) and v in 1..2
 

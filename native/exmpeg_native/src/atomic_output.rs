@@ -34,6 +34,10 @@ use std::ffi::{CString, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rsmpeg::avformat::AVFormatContextOutput;
+use rsmpeg::avutil::AVDictionary;
+use rsmpeg::error::RsmpegError;
+
 use crate::errors::NativeError;
 
 /// Run `body` against a unique `<final>.partial.<nonce>` path, then
@@ -91,6 +95,13 @@ pub(crate) fn to_cstring(path: &Path) -> Result<CString, NativeError> {
         NativeError::new("invalid_request", "path contains NUL bytes")
             .with_detail("path", path.display().to_string())
     })
+}
+
+/// Write the container header. `rf64=auto` lets the WAV muxer switch to
+/// RF64 past 4 GiB. By default it writes sizes that wrapped around and
+/// still reports success. Every other muxer ignores the option.
+pub(crate) fn write_header(output: &mut AVFormatContextOutput) -> Result<(), RsmpegError> {
+    output.write_header(&mut Some(AVDictionary::new(c"rf64", c"auto", 0)))
 }
 
 /// Removes the `.partial` file when dropped unless disarmed. This covers

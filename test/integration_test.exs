@@ -141,6 +141,42 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  test "remux without a start keeps the AAC priming packet before zero", %{clip: clip} do
+    # Its pts is -1024. The decoder needs it for the first 1024 samples.
+    out = Path.join(System.tmp_dir!(), "exmpeg_priming_#{System.unique_integer([:positive])}.mp4")
+    on_exit(fn -> File.rm(out) end)
+
+    for opts <- [[], [start_s: 0.0]] do
+      assert {:ok, %{packets_dropped: 0}} = Exmpeg.remux(clip, out, opts)
+      assert hd(audio_packet_pts_times(out)) < 0
+    end
+  end
+
+  @tag :tmp_dir
+  test "remux and extract_frame count seconds from the start of an input that starts late", %{tmp_dir: dir} do
+    # Ten frames a second for 4 s. FFmpeg starts MPEG-TS at 1.4 s.
+    for {name, offset, start} <- [{"ten.mkv", 10, 10.0}, {"capture.ts", 0, 1.4}] do
+      src = Path.join(dir, name)
+      cut = Path.join(dir, "cut.mkv")
+      frame = Path.join(dir, "frame.png")
+
+      {_, 0} =
+        System.cmd(
+          "ffmpeg",
+          ~w(-v error -f lavfi -i testsrc2=s=64x48:r=10:d=4 -c:v libx264 -bf 0 -g 5 -output_ts_offset #{offset} #{src}),
+          env: %{}
+        )
+
+      for {opts, first} <- [{[duration_s: 1], 0.0}, {[start_s: 2, duration_s: 1], 2.0}] do
+        assert {:ok, %{packets_written: 10}} = Exmpeg.remux(src, cut, opts)
+        assert_in_delta hd(video_packet_pts_times(cut)), start + first, 0.002
+      end
+
+      assert {:ok, stats} = Exmpeg.extract_frame(src, frame, timestamp_s: 3)
+      assert_in_delta stats.timestamp_s, 3.0, 0.001
+    end
+  end
+
   test "remux to an unknown output extension returns :unsupported", %{clip: clip} do
     out = Path.join(System.tmp_dir!(), "exmpeg_bad_#{System.unique_integer([:positive])}.xyz")
     on_exit(fn -> File.rm(out) end)
@@ -224,6 +260,11 @@ defmodule Exmpeg.IntegrationTest do
     assert {:ok, %MediaInfo{streams: streams}} = Exmpeg.probe(out)
     [audio] = streams
     assert %Stream{codec: "pcm_s16le", audio: %{sample_rate: 16_000, channels: 1}} = audio
+
+    # With `rf64=auto` the muxer reserves 28 bytes for the 64-bit sizes of
+    # a file past 4 GiB. Without them such a file has broken sizes.
+    assert <<"RIFF", _::32, "WAVE", header::binary-size(64), _::binary>> = File.read!(out)
+    assert :binary.match(header, <<"JUNK", 28::little-32>>) != :nomatch
   end
 
   test "extract_audio passes a PCM source through unchanged when no resample is needed" do
@@ -909,8 +950,10 @@ defmodule Exmpeg.IntegrationTest do
     [slow, cropped] = outs
     on_exit(fn -> Enum.each([vfr | outs], &File.rm/1) end)
 
-    assert {:ok, _} = Exmpeg.transcode(clip, slow, video_codec: "libx264", video_filter: "setpts=2*PTS")
+    assert {:ok, stats} = Exmpeg.transcode(clip, slow, video_codec: "libx264", video_filter: "setpts=2*PTS")
     assert_in_delta slow |> video_packet_pts_times() |> List.last(), 3.8, 0.01
+    # The last frame starts at 3.8 s. The input's 2 s came back before.
+    assert_in_delta stats.duration_s, 3.9, 0.11
 
     # Ten frames 50 ms apart, then ten frames 150 ms apart.
     {_, 0} =
@@ -1080,6 +1123,63 @@ defmodule Exmpeg.IntegrationTest do
     assert {:ok, _} = Exmpeg.transcode(src, transcoded, video_codec: "libx264")
 
     for out <- [remuxed, transcoded], do: assert(attachment_filenames(out) == ["Caption.ttf"])
+  end
+
+  @tag :tmp_dir
+  test "every copied or re-encoded track keeps its language and flags", %{tmp_dir: dir} do
+    src = Path.join(dir, "src.mkv")
+    srt = Path.join(dir, "forced.srt")
+    File.write!(srt, "1\n00:00:00,100 --> 00:00:00,900\nHallo\n")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i sine=duration=1 -f lavfi -i sine=duration=1 -i #{srt} -map 0 -map 1 -map 2) ++
+          ~w(-c:a aac -c:s srt -metadata:s:0 language=ger -metadata:s:1 language=fre -metadata:s:2 language=eng) ++
+          ~w(-disposition:0 0 -disposition:1 default -disposition:2 forced #{src}),
+        env: %{}
+      )
+
+    runs = [
+      remux: &Exmpeg.remux(src, &1),
+      concat: &Exmpeg.concat([src, src], &1),
+      copy: &Exmpeg.transcode(src, &1),
+      opus: &Exmpeg.transcode(src, &1, audio_codec: "libopus")
+    ]
+
+    for {name, run} <- runs do
+      out = Path.join(dir, "#{name}.mkv")
+      assert {:ok, _} = run.(out)
+      # Default flag, forced flag, language.
+      assert {name, track_labels(out)} == {name, ["0,0,ger", "1,0,fre", "0,1,eng"]}
+    end
+  end
+
+  @tag :tmp_dir
+  test "remux keeps cover art as an attached picture", %{tmp_dir: dir} do
+    # The .m4a muxer takes a PNG only as a cover. Without the flag it
+    # rejected the stream as a video track.
+    src = Path.join(dir, "src.m4a")
+    out = Path.join(dir, "out.m4a")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i sine=duration=1 -f lavfi -i color=red:s=64x64 -map 0 -map 1 -frames:v 1) ++
+          ~w(-c:a aac -c:v png -disposition:v attached_pic #{src}),
+        env: %{}
+      )
+
+    assert {:ok, %{streams_copied: 2}} = Exmpeg.remux(src, out)
+
+    {flags, 0} =
+      System.cmd(
+        "ffprobe",
+        ~w(-v error -select_streams v -show_entries stream_disposition=attached_pic -of csv=p=0 #{out}),
+        env: %{}
+      )
+
+    assert String.trim(flags) == "1"
   end
 
   test "transcode drop options and metadata tags are reflected in the output", %{clip: clip} do
@@ -1277,6 +1377,15 @@ defmodule Exmpeg.IntegrationTest do
     on_exit(fn -> File.rm(out) end)
 
     assert {:ok, %{sample_rate: 48_000}} = Exmpeg.extract_audio(wav, out)
+  end
+
+  test "transcode to libopus from 44.1 kHz picks the closest rate that Opus takes" do
+    out = Path.join(System.tmp_dir!(), "exmpeg_xc_opus_#{System.unique_integer([:positive])}.ogg")
+    on_exit(fn -> File.rm(out) end)
+
+    assert {:ok, stats} = Exmpeg.transcode(TestFixtures.ensure_audio_only_clip!(), out, audio_codec: "libopus")
+    assert_in_delta stats.duration_s, 1.0, 0.05
+    assert {:ok, %MediaInfo{streams: [%Stream{audio: %{sample_rate: 48_000}}]}} = Exmpeg.probe(out)
   end
 
   test "transcode re-encodes a mono 44.1 kHz WAV to aac in m4a" do
@@ -1719,6 +1828,18 @@ defmodule Exmpeg.IntegrationTest do
     path
   end
 
+  # "default,forced,language" of each stream, read via ffprobe.
+  defp track_labels(path) do
+    {out, 0} =
+      System.cmd(
+        "ffprobe",
+        ~w(-v error -show_entries stream_disposition=default,forced:stream_tags=language -of csv=p=0 #{path}),
+        env: %{}
+      )
+
+    String.split(out, "\n", trim: true)
+  end
+
   # Filename tags of a file's attachment streams, read via ffprobe.
   defp attachment_filenames(path) do
     {out, 0} =
@@ -1894,6 +2015,25 @@ defmodule Exmpeg.IntegrationTest do
     Process.exit(pid, :kill)
 
     assert eventually(fn -> partials_for(out) == [] and not File.exists?(out) end, 2_000)
+  end
+
+  @tag :tmp_dir
+  test "killing the caller while extract_frame encodes keeps the old destination", %{clip: clip, tmp_dir: dir} do
+    # Scaling and encoding this PNG takes far longer than decoding the
+    # frame, so a kill at a quarter of the time lands after the last check
+    # in the decode loop.
+    out = Path.join(dir, "frame.png")
+    run = fn -> Exmpeg.extract_frame(clip, out, width: 8192, height: 8192) end
+    {micros, {:ok, _}} = :timer.tc(run)
+    full_ms = div(micros, 1000)
+    File.write!(out, "newer")
+
+    pid = spawn(run)
+    full_ms |> div(4) |> Process.sleep()
+    Process.exit(pid, :kill)
+
+    refute eventually(fn -> File.read!(out) != "newer" end, 3 * full_ms)
+    assert partials_for(out) == []
   end
 
   test "1 Hz WAV upsampled past the per-frame cap preserves all tail samples" do

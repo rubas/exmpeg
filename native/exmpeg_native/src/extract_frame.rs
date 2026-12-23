@@ -18,11 +18,12 @@ use rustler::{Env, NifMap};
 use crate::atomic_output;
 use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
+use crate::input::start_in_tb;
 
 #[derive(Debug, Default, NifMap)]
 pub(crate) struct ExtractFrameOpts {
-    /// Timestamp in seconds where the frame should be captured. `0.0`
-    /// for the first frame.
+    /// Where the frame should be captured, in seconds from the start of
+    /// the input. `0.0` for the first frame.
     pub(crate) timestamp_s: Option<f64>,
     /// Optional target width in pixels. When set without `:height`, the
     /// height is scaled proportionally.
@@ -36,9 +37,10 @@ pub(crate) struct ExtractFrameOpts {
 pub(crate) struct ExtractFrameStats {
     pub(crate) width: i32,
     pub(crate) height: i32,
-    /// Source-side pts of the extracted frame, in seconds. `0.0` when
-    /// the source stream carries no pts (`pts_known == false`); see
-    /// `pts_known` to distinguish that from a frame at t=0.
+    /// Pts of the extracted frame, in seconds from the start of the
+    /// input like the `timestamp_s` option. `0.0` when the source stream
+    /// carries no pts (`pts_known == false`); see `pts_known` to
+    /// distinguish that from a frame at t=0.
     pub(crate) timestamp_s: f64,
     /// `true` when `timestamp_s` is derived from the source frame's
     /// pts; `false` when the source stream has no pts and the field
@@ -76,16 +78,23 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
     decoder.open(None)?;
 
     let target_s = opts.timestamp_s.unwrap_or(0.0);
+    let origin = start_in_tb(input.start_time, stream_time_base);
+    let target_pts = origin
+        + (target_s * f64::from(stream_time_base.den) / f64::from(stream_time_base.num)).round()
+            as i64;
     if target_s > 0.0 {
-        seek_to(&mut input, video_index as i32, stream_time_base, target_s)?;
+        input.seek(
+            video_index as i32,
+            target_pts,
+            ffi::AVSEEK_FLAG_BACKWARD as i32,
+        )?;
     }
 
     let frame = decode_target_frame(
         &mut input,
         &mut decoder,
         video_index,
-        stream_time_base,
-        target_s,
+        (target_s > 0.0).then_some(target_pts),
         &mut cancel,
     )?;
 
@@ -142,26 +151,18 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
     let mut header_opts = Some(AVDictionary::new(c"update", c"1", 0));
     output.write_header(&mut header_opts)?;
 
-    encoder.send_frame(Some(&scaled_frame))?;
-    loop {
-        match encoder.receive_packet() {
-            Ok(mut packet) => {
-                packet.set_stream_index(0);
-                output.interleaved_write_frame(&mut packet)?;
+    // The `None` flushes the encoder.
+    for frame in [Some(&scaled_frame), None] {
+        encoder.send_frame(frame)?;
+        loop {
+            match encoder.receive_packet() {
+                Ok(mut packet) => {
+                    packet.set_stream_index(0);
+                    output.interleaved_write_frame(&mut packet)?;
+                }
+                Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => break,
+                Err(err) => return Err(err.into()),
             }
-            Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => break,
-            Err(err) => return Err(err.into()),
-        }
-    }
-    encoder.send_frame(None)?;
-    loop {
-        match encoder.receive_packet() {
-            Ok(mut packet) => {
-                packet.set_stream_index(0);
-                output.interleaved_write_frame(&mut packet)?;
-            }
-            Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => break,
-            Err(err) => return Err(err.into()),
         }
     }
     output.write_trailer()?;
@@ -169,10 +170,15 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
     let (observed_pts, pts_known) = if source_pts == ffi::AV_NOPTS_VALUE {
         (0.0, false)
     } else {
-        let secs =
-            source_pts as f64 * f64::from(stream_time_base.num) / f64::from(stream_time_base.den);
+        let secs = (source_pts - origin) as f64 * f64::from(stream_time_base.num)
+            / f64::from(stream_time_base.den);
         (secs, true)
     };
+
+    // The scale and the encode of a large image take seconds and check
+    // nothing. A new guard, because `cancel` skips a check that comes
+    // soon after its last one.
+    CancelGuard::new(env).check()?;
 
     Ok(ExtractFrameStats {
         width: target_w,
@@ -218,29 +224,22 @@ fn find_video_stream(
     }
 }
 
-fn seek_to(
-    input: &mut AVFormatContextInput,
-    stream_index: i32,
-    time_base: ffi::AVRational,
-    target_s: f64,
-) -> Result<(), NativeError> {
-    let pts = (target_s * f64::from(time_base.den) / f64::from(time_base.num)) as i64;
-    let flags = ffi::AVSEEK_FLAG_BACKWARD as i32;
-    input
-        .seek(stream_index, pts, flags)
-        .map_err(NativeError::from)
-}
-
 fn decode_target_frame(
     input: &mut AVFormatContextInput,
     decoder: &mut AVCodecContext,
     video_index: usize,
-    time_base: ffi::AVRational,
-    target_s: f64,
+    target_pts: Option<i64>,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<AVFrame, NativeError> {
-    let target_pts =
-        (target_s * f64::from(time_base.den) / f64::from(time_base.num)).round() as i64;
+    // Without a target the first frame wins.
+    let reached = |frame: &AVFrame| {
+        let pts = if frame.pts == ffi::AV_NOPTS_VALUE {
+            frame.best_effort_timestamp
+        } else {
+            frame.pts
+        };
+        target_pts.is_none_or(|target| pts >= target)
+    };
 
     // Track the most recently decoded frame so that a request past the
     // end of the file still returns the closest available frame rather
@@ -260,12 +259,7 @@ fn decode_target_frame(
         loop {
             match decoder.receive_frame() {
                 Ok(frame) => {
-                    let pts = if frame.pts == ffi::AV_NOPTS_VALUE {
-                        frame.best_effort_timestamp
-                    } else {
-                        frame.pts
-                    };
-                    if target_s <= 0.0 || pts >= target_pts {
+                    if reached(&frame) {
                         return Ok(frame);
                     }
                     last_seen = Some(frame);
@@ -285,12 +279,7 @@ fn decode_target_frame(
     loop {
         match decoder.receive_frame() {
             Ok(frame) => {
-                let pts = if frame.pts == ffi::AV_NOPTS_VALUE {
-                    frame.best_effort_timestamp
-                } else {
-                    frame.pts
-                };
-                if target_s <= 0.0 || pts >= target_pts {
+                if reached(&frame) {
                     return Ok(frame);
                 }
                 last_seen = Some(frame);

@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use rsmpeg::avformat::{AVFormatContextOutput, AVOutputFormat, AVStream};
+use rsmpeg::avutil::AVDictionary;
 use rsmpeg::ffi;
 use rustler::types::LocalPid;
 use rustler::{Env, NifMap};
@@ -14,6 +15,7 @@ use crate::atomic_output;
 use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
+use crate::input::start_in_tb;
 use crate::progress::ProgressEmitter;
 
 /// How far past the `:duration_s` window the copy loop keeps reading
@@ -26,11 +28,11 @@ const WINDOW_SLACK_S: f64 = 10.0;
 /// Caller-supplied options for `remux`.
 #[derive(Default, NifMap)]
 pub(crate) struct RemuxOpts {
-    /// Optional start offset in seconds. When set, packets with a pts/dts
-    /// earlier than `start_s` (in the source's stream time base) are
-    /// dropped. Skips keyframe alignment: container readers expect the
-    /// first packet of a video stream to be a keyframe, so callers that
-    /// need precise cuts should pass a value that lands on or before one.
+    /// Optional offset in seconds from the start of the input. Packets
+    /// with a pts/dts before it are dropped. Skips keyframe alignment:
+    /// container readers expect the first packet of a video stream to be a
+    /// keyframe, so callers that need precise cuts should pass a value that
+    /// lands on or before one.
     pub(crate) start_s: Option<f64>,
     /// Optional duration in seconds. A stream ends at its first packet
     /// whose dts is at least `start_s + duration_s`, like
@@ -92,14 +94,24 @@ pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStre
     }
     out_stream.set_time_base(input.time_base);
     out_stream.set_sample_aspect_ratio(sar);
+    out_stream.set_disposition(input.disposition);
     // Matroska needs the file name and MIME type tags of an attachment.
-    // Other streams leave their tags behind: in Ogg they would override
-    // the caller's `:tags`, and Matroska track statistics go stale once
-    // a cut or a join changes the packets.
+    // Other streams keep only their language: in Ogg the rest would
+    // override the caller's `:tags`, and Matroska track statistics go
+    // stale once a cut or a join changes the packets.
     if input.codecpar().codec_type == ffi::AVMEDIA_TYPE_ATTACHMENT {
         out_stream.set_metadata(input.metadata().map(|tags| tags.clone()));
+    } else {
+        out_stream.set_metadata(language_tag(input));
     }
     out_stream.index
+}
+
+/// The language of `stream` as the only tag, `None` when it has none.
+pub(crate) fn language_tag(stream: &AVStream) -> Option<AVDictionary> {
+    let tags = stream.metadata()?;
+    let language = tags.get(c"language", None, 0)?;
+    Some(AVDictionary::new(c"language", language.value(), 0))
 }
 
 #[allow(clippy::too_many_lines)] // Setup -> per-stream map -> copy loop is naturally linear.
@@ -168,10 +180,7 @@ pub(crate) fn remux<Q: AsRef<Path>>(
         ffi_helpers::set_format_metadata(&mut output, tags);
     }
 
-    let mut header_opts = None;
-    output
-        .write_header(&mut header_opts)
-        .map_err(crate::errors::classify_write_header_error)?;
+    atomic_output::write_header(&mut output).map_err(crate::errors::classify_write_header_error)?;
 
     let start_s = opts.start_s.unwrap_or(0.0);
     let end_s = opts.duration_s.map(|d| start_s + d);
@@ -205,8 +214,12 @@ pub(crate) fn remux<Q: AsRef<Path>>(
 
         let in_stream = &input.streams()[in_index];
         let tb = in_stream.time_base;
+        // The window counts from the start of the input, like `ffmpeg -ss`.
+        // Subtract in ticks, so a packet right on an edge stays there.
+        let origin = start_in_tb(input.start_time, tb);
         let secs = |ts: i64| {
-            (ts != ffi::AV_NOPTS_VALUE).then(|| ts as f64 * f64::from(tb.num) / f64::from(tb.den))
+            (ts != ffi::AV_NOPTS_VALUE)
+                .then(|| (ts - origin) as f64 * f64::from(tb.num) / f64::from(tb.den))
         };
         let pts_s = secs(packet.pts);
         let dts_s = secs(packet.dts);
@@ -215,8 +228,10 @@ pub(crate) fn remux<Q: AsRef<Path>>(
         // with the other as a fallback, as `ffmpeg -ss S -t D -c copy`
         // does. Dts is monotonic in decode order, so the end check stops
         // a B-frame stream only after its last in-window frame and the
-        // references that frame needs.
-        if let Some(ts) = pts_s.or(dts_s)
+        // references that frame needs. Without a start offset nothing is
+        // too early: AAC priming comes before the start of the input.
+        if start_s > 0.0
+            && let Some(ts) = pts_s.or(dts_s)
             && ts < start_s
         {
             packets_dropped += 1;
