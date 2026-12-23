@@ -33,7 +33,8 @@ it loads, the codec libraries that those load, and the licenses of all of
 them in `LICENSES-bundled.txt`. FFmpeg is built from the release that
 `FFMPEG_VERSION` in `.github/workflows/release.yml` names (9.0.3). The build
 stops when the downloaded source does not match `FFMPEG_SHA256`. The codec
-libraries come from Ubuntu 22.04 on Linux and from Homebrew on macOS.
+libraries come from the `ubuntu:22.04` container on Linux and from Homebrew
+on macOS.
 
 Because we ship the codec libraries, users get a security fix in one of them
 only with a new release of ours. The next release build installs the current
@@ -177,9 +178,9 @@ verify the tarballs against the checksum file in its Hex package.
 ## When something goes wrong
 
 - **Checksum mismatch on download** — the GitHub release artefacts and
-  the matrix builds drifted. Re-run the failed matrix job or
-  re-trigger the whole workflow. The checksum command refuses to write
-  out partial results.
+  the matrix builds drifted. For a version that is not on Hex yet, delete
+  the artefacts of the release and trigger the workflow again. The
+  checksum command refuses to write out partial results.
 - **A build job fails with "which bin/bundle-nif does not list"** - the
   NIF or a bundled library loads a library that we don't ship yet. Most
   often the runner has a new package that FFmpeg's configure detects.

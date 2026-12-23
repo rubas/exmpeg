@@ -54,8 +54,8 @@ linux() {
   done <<< "$report"
 
   # README.md promises this glibc.
-  floor=$(objdump -T "$stage"/lib* | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n1)
-  [ "$(printf '%s\n' GLIBC_2.35 "$floor" | sort -V | tail -n1)" = GLIBC_2.35 ] || die "The archive needs $floor"
+  floor=$({ echo GLIBC_2.35; objdump -T "$stage"/lib* | grep -o 'GLIBC_[0-9.]*'; } | sort -V | tail -n1)
+  [ "$floor" = GLIBC_2.35 ] || die "The archive needs $floor"
 }
 
 # otool lists only the direct libraries, so walk them.

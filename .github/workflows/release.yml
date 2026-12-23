@@ -122,35 +122,31 @@ jobs:
   build:
     needs: detect
     if: needs.detect.outputs.should_release == 'true'
-    name: ${{ matrix.id }}
+    name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    # Empty for macOS, which runs without a container.
+    container: ${{ matrix.container }}
     permissions:
       contents: read # checkout + build only; uploads go through the actions cache/artifacts API
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Linux builds on Ubuntu 22.04, so the NIF and the codec libraries
-          # of the archive run on every glibc from 2.35 on.
-          - id: x86_64-unknown-linux-gnu
-            target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-            lib_ext: so
+          # Linux builds in Ubuntu 22.04, so the NIF and the codec libraries
+          # of the archive run on every glibc from 2.35 on. The bare image
+          # has none of the runner's libraries for FFmpeg's configure to find.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             src_ext: so
 
-          - id: aarch64-unknown-linux-gnu
-            target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
-            lib_ext: so
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             src_ext: so
 
-          # Apple Silicon
-          # cargo emits .dylib on macOS; rustler_precompiled requests .so
-          # for darwin targets (matches Tokenizers / Explorer convention).
-          - id: aarch64-apple-darwin
-            target: aarch64-apple-darwin
+          - target: aarch64-apple-darwin
             runner: macos-15
-            lib_ext: so
             src_ext: dylib
 
     steps:
@@ -159,30 +155,13 @@ jobs:
           ref: ${{ needs.detect.outputs.sha }}
           persist-credentials: false
 
-      # dtolnay/rust-toolchain pins the exact toolchain + cross targets;
-      # raw rustup scripting would lose that pinning and cross-target setup.
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable # zizmor: ignore[superfluous-actions]
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.target }}
-
-      - name: Cache FFmpeg ${{ env.FFMPEG_VERSION }} install
-        id: ffmpeg-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.local/ffmpeg
-          # Bump the suffix when the configure flags change, or the cached
-          # prefix hides the change. The runner is in the key, because a build
-          # needs the glibc and the codec libraries of its runner.
-          key: release-${{ matrix.runner }}-ffmpeg-${{ env.FFMPEG_VERSION }}-lgpl-webp-v4
-
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            build-essential cmake pkg-config nasm yasm libclang-dev curl xz-utils \
+          apt-get update -qq
+          apt-get install -y -qq \
+            ca-certificates build-essential cmake pkg-config nasm yasm libclang-dev curl xz-utils \
             libmp3lame-dev libopus-dev libvpx-dev libwebp-dev zlib1g-dev \
             patchelf
           LIBCLANG_DIR=""
@@ -197,6 +176,22 @@ jobs:
             exit 1
           fi
           echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
+
+      # dtolnay/rust-toolchain pins the exact toolchain + cross targets;
+      # raw rustup scripting would lose that pinning and cross-target setup.
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable # zizmor: ignore[superfluous-actions]
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache FFmpeg ${{ env.FFMPEG_VERSION }} install
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/ffmpeg
+          # Bump the suffix when the configure flags change, or the cached
+          # prefix hides the change.
+          key: release-${{ matrix.target }}-ffmpeg-${{ env.FFMPEG_VERSION }}-lgpl-webp-v4
 
       - name: Install build deps (macOS)
         if: runner.os == 'macOS'
@@ -319,8 +314,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             native/exmpeg_native/target
-          key: release-${{ matrix.id }}-${{ matrix.runner }}-ffmpeg-${{ env.FFMPEG_VERSION }}-${{ hashFiles('native/exmpeg_native/Cargo.lock') }}
-          restore-keys: release-${{ matrix.id }}-${{ matrix.runner }}-ffmpeg-${{ env.FFMPEG_VERSION }}-
+          key: release-${{ matrix.target }}-lgpl-webp-v4-ffmpeg-${{ env.FFMPEG_VERSION }}-${{ hashFiles('native/exmpeg_native/Cargo.lock') }}
+          restore-keys: release-${{ matrix.target }}-lgpl-webp-v4-ffmpeg-${{ env.FFMPEG_VERSION }}-
 
       - name: Build NIF
         working-directory: native/exmpeg_native
@@ -336,8 +331,8 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
           NIF_VERSION: ${{ needs.detect.outputs.nif_version }}
           SRC_EXT: ${{ matrix.src_ext }}
-          LIB_EXT: ${{ matrix.lib_ext }}
         run: |
+          # rustler_precompiled asks for .so on macOS too.
           LICENSES=("$HOME/.local/ffmpeg/COPYING.LGPLv2.1")
           if [ "$(uname)" = "Darwin" ]; then
             for formula in lame mpg123 opus libvpx webp; do
@@ -350,7 +345,7 @@ jobs:
           fi
           bin/bundle-nif \
             "native/exmpeg_native/target/$TARGET/release/libexmpeg_native.$SRC_EXT" \
-            "libexmpeg_native-v$VERSION-nif-$NIF_VERSION-$TARGET.$LIB_EXT" \
+            "libexmpeg_native-v$VERSION-nif-$NIF_VERSION-$TARGET.so" \
             "${LICENSES[@]}"
 
       # The release keeps its own copy, so the artifact only has to outlive
@@ -358,7 +353,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nif-${{ matrix.id }}
+          name: nif-${{ matrix.target }}
           path: "*exmpeg_native-*.tar.gz"
           if-no-files-found: error
           retention-days: 1
