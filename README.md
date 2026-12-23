@@ -17,9 +17,9 @@ end
 
 The Hex package ships precompiled NIFs for `aarch64-apple-darwin`,
 `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`. You need no
-Rust toolchain and no FFmpeg install to use them. See
-[Runtime requirements](#runtime-requirements) for the system libraries the
-host must have.
+Rust toolchain, no FFmpeg and no codec packages to use them. See
+[Runtime requirements](#runtime-requirements) for the oldest supported
+systems.
 
 ## What it covers
 
@@ -71,10 +71,10 @@ info.format.duration_s
 
 ## Runtime requirements
 
-Each precompiled tarball bundles the seven FFmpeg 9.0.3 shared libraries
-(`libavformat`, `libavcodec`, `libavutil`, `libavfilter`, `libswscale`,
-`libswresample`, `libavdevice`) next to the NIF. The NIF finds them through
-`$ORIGIN` or `@loader_path`, so you need no `LD_LIBRARY_PATH`.
+Each precompiled tarball holds the NIF, the FFmpeg 9.0.3 shared libraries and
+the codec libraries they load (LAME, Opus, libvpx and WebP). You install no
+package and set no `LD_LIBRARY_PATH`. The licenses of the bundled libraries
+are in `LICENSES-bundled.txt` next to the NIF in `priv/native`.
 
 The bundled FFmpeg is LGPL only (`--enable-libmp3lame --enable-libopus
 --enable-libvpx --enable-libwebp`, no `--enable-gpl`), so the MIT package can
@@ -83,25 +83,9 @@ redistribute it. It has no `libx264` or `libx265`. `transcode/3` with
 `{:error, %Exmpeg.Error{reason: :unsupported}}`. To use them, build from
 source against your own GPL FFmpeg 9.
 
-The host must supply the rest:
-
-- glibc with `libm`, `libdl`, and `libpthread`. x86_64 needs glibc 2.35 or
-  newer (Ubuntu 22.04, Debian 12). aarch64 needs glibc 2.38 or newer
-  (Ubuntu 24.04, Debian 13). An older host must build from source. Check
-  with `ldd --version`.
-- The codec libraries that libavcodec loads: `libmp3lame`, `libopus`,
-  `libvpx.so.9`, and `libwebp` 7 with `libwebpmux` 3 for `.webp` frames.
-  Ubuntu 24.04 and Debian 13 ship `libvpx.so.9` in the package `libvpx9`.
-  A distro with another `libvpx` version, such as an older one or Arch with
-  `libvpx.so.12`, must build from source.
-
-```bash
-# Debian / Ubuntu
-sudo apt install -y libmp3lame0 libopus0 libvpx9 libwebp7 libwebpmux3
-
-# macOS (Homebrew)
-brew install lame opus libvpx webp
-```
+Linux needs glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12, and
+macOS needs version 15 or newer. An older host and Alpine must build from
+source. Check a Linux host with `ldd --version`.
 
 ## Build from source
 

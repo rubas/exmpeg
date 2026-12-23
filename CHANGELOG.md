@@ -13,6 +13,12 @@
 - `duration_s` in the result of `transcode/3` is where the output ends.
   Before, it was the duration of the input, also when a `:video_filter`
   such as `setpts=2*PTS` made the output longer.
+- The precompiled NIFs bring their codec libraries (LAME, Opus, libvpx and
+  WebP), so you install no system package. Before, the NIF did not load on a
+  host without them, and Ubuntu 22.04 and Debian 12 have no package with
+  the `libvpx.so.9` that it needed.
+- The precompiled NIF for aarch64 Linux needs glibc 2.35 (was 2.38), like
+  the one for x86_64. It now runs on Ubuntu 22.04 and Debian 12.
 
 ### Fixed
 
