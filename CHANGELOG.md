@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `probe/1` works in a source build against an FFmpeg that was configured
+  with `--enable-small`, and returns `long_name: nil`. Before, it crashed
+  the BEAM.
+
 ## 0.10.0 - 2026-12-23
 
 ### Changed
