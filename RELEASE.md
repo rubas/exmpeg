@@ -28,48 +28,30 @@ for every `<target>` listed in `lib/exmpeg/native.ex`'s
 
 ### Tarball contents
 
-Each tarball contains the NIF and the seven FFmpeg shared libraries that
-`rusty_ffmpeg` links, built from the FFmpeg release that `FFMPEG_VERSION`
-in `.github/workflows/release.yml` names (9.0.3). The build stops when the
-downloaded source does not match `FFMPEG_SHA256`:
+`bin/bundle-nif` packs each tarball. It holds the NIF, the FFmpeg libraries
+it loads, the codec libraries that those load, and the licenses of all of
+them in `LICENSES-bundled.txt`. FFmpeg is built from the release that
+`FFMPEG_VERSION` in `.github/workflows/release.yml` names (9.0.3). The build
+stops when the downloaded source does not match `FFMPEG_SHA256`. The codec
+libraries come from the `ubuntu:22.04` container on Linux and from Homebrew
+on macOS.
 
-```
-libexmpeg_native-vX.Y.Z-nif-2.17-<target>.so   # NIF
-libavformat.so.63   / libavformat.63.dylib
-libavcodec.so.63    / libavcodec.63.dylib
-libavutil.so.61     / libavutil.61.dylib
-libavfilter.so.12   / libavfilter.12.dylib
-libswscale.so.10    / libswscale.10.dylib
-libswresample.so.7  / libswresample.7.dylib
-libavdevice.so.63   / libavdevice.63.dylib
-```
+Because we ship the codec libraries, users get a security fix in one of them
+only with a new release of ours. The next release build installs the current
+packages, but its cached FFmpeg keeps loading the version that it was built
+with. Bump the suffix of the FFmpeg cache key when a codec library changes its
+major version.
 
-The FFmpeg libs resolve relative to the extracted tarball without
-`LD_LIBRARY_PATH`. On Linux the NIF's RPATH is `$ORIGIN`. On macOS every
-install name in the tarball is `@loader_path/...`: the ID of each image
-and each load command that pointed at the FFmpeg prefix. The Linux NIF
-does not load `libavdevice`, because the linker drops it as unused. The
-macOS NIF loads it.
-
-The job checks the bundle before it packs the tarball. On Linux, `ldd`
-without `LD_LIBRARY_PATH` must resolve every library on the runner, so
-a bundled FFmpeg library that is missing from the tarball fails with
-`=> not found`. This check does not catch a library that the runner has
-and the consumer does not. On macOS, every install name must be a
-member of the tarball, a system path (`/usr/lib`, `/System/Library`), or
-a Homebrew codec formula (`lame`, `opus`, `libvpx`, `webp`). On both, the
-job also binds every symbol of the NIF, as the BEAM does when it loads
-it, and fails on a symbol that no library defines. Only the BEAM defines
-`enif_*`.
+Every library finds the others next to itself, through `$ORIGIN` on Linux and
+`@loader_path` on macOS. The script stops when the NIF loads a library
+that is neither on its list nor part of the system, when a symbol of the NIF
+is defined nowhere, or when a Linux library needs a glibc newer than 2.35.
 
 The bundled FFmpeg is built LGPL-only (no `--enable-gpl` /
 `--enable-libx264`) so the tarballs ship under the package's MIT
 license. It is also built with `--disable-xlib`, so no library loads
 libX11, and with `--disable-devices`, so `libavdevice` loads no capture
-or playback library. Codec libraries (libmp3lame / libopus / libvpx /
-libwebp) are **not** bundled - consumers install them via their distro
-package manager. See README.md's "Runtime requirements" section for the per-OS
-install commands.
+or playback library.
 
 Add a new target by extending both `lib/exmpeg/native.ex` and the
 `matrix.include` list in `.github/workflows/release.yml`. Bump the
@@ -130,9 +112,8 @@ Add a new target by extending both `lib/exmpeg/native.ex` and the
 
    1. It compares the checksum file with the `SHA256SUMS` of the
       GitHub release, and stops when they differ.
-   2. It installs the codec libraries from README.md, downloads the
-      precompiled NIF of its runner, checks it against the checksum
-      file, and loads it.
+   2. It downloads the precompiled NIF of its runner, checks it
+      against the checksum file, and loads it.
    3. It runs `mix hex.publish --yes`, which uploads the package and
       its docs, and fails when the log says `Publishing failed` or
       `Publishing docs failed`.
@@ -183,7 +164,8 @@ gh workflow run release.yml -f tag=v0.1.1
 The run builds the commit the tag points at, with the workflow file of
 the branch it started from. It fails before any build when the tag does
 not exist or when the tagged `mix.exs` has a different `@version`. It
-replaces the existing release artefacts. Then follow steps 3 and 4
+keeps the artefacts that the release already has, so delete those of a
+failed run first. Then follow steps 3 and 4
 above while `@version` in `mix.exs` on `main` still names the tag,
 because both steps take the version from `main`. Otherwise release a
 new patch version instead.
@@ -196,15 +178,15 @@ verify the tarballs against the checksum file in its Hex package.
 ## When something goes wrong
 
 - **Checksum mismatch on download** — the GitHub release artefacts and
-  the matrix builds drifted. Re-run the failed matrix job or
-  re-trigger the whole workflow. The checksum command refuses to write
-  out partial results.
-- **The macOS build job fails with "which the archive does not
-  bundle"** - the NIF or a bundled library loads a library the tarball
-  does not ship. The error names the member and the load command. Most
-  often the runner has a new Homebrew package that FFmpeg's configure
-  detects. Disable that feature in the configure call and bump the
-  FFmpeg cache key suffix.
+  the matrix builds drifted. For a version that is not on Hex yet, delete
+  the artefacts of the release and trigger the workflow again. The
+  checksum command refuses to write out partial results.
+- **A build job fails with "which bin/bundle-nif does not list"** - the
+  NIF or a bundled library loads a library that we don't ship yet. Most
+  often the runner has a new package that FFmpeg's configure detects.
+  Disable that feature in the configure call and bump the FFmpeg cache key
+  suffix. To ship the library instead, check its license, then add it to the
+  list in the script and to the licenses in the workflow.
 - **Missing target after `checksum:download`** — confirm the target
   appears in both `lib/exmpeg/native.ex` `:targets` and the release
   matrix. If a matrix job failed, no tarball exists for that target.

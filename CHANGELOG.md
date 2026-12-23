@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The precompiled NIFs bring their codec libraries (LAME, Opus, libvpx and
+  WebP), so you install no system package. Before, the NIF did not load on a
+  host without them, and Ubuntu 22.04 and Debian 12 have no package with
+  the `libvpx.so.9` that it needed.
+- The precompiled NIF for aarch64 Linux needs glibc 2.35 (was 2.38), like
+  the one for x86_64. It now runs on Ubuntu 22.04 and Debian 12.
+
 ## 0.9.0 - 2026-12-23
 
 ### Fixed
