@@ -10,6 +10,9 @@
   returns. Before, they were raw timestamps, so `duration_s: 1` on an
   MPEG-TS file that starts at 1.4 s wrote an empty file and still
   returned `{:ok, _}`. Nothing changes for an input that starts at zero.
+- exmpeg accepts Rustler 0.37 and newer for a source build. Before, Mix
+  refused exmpeg next to a dependency that needs Rustler 0.37. The
+  README now says that a source build needs `:rustler` in your own deps.
 - `duration_s` in the result of `transcode/3` is where the output ends.
   Before, it was the duration of the input, also when a `:video_filter`
   such as `setpts=2*PTS` made the output longer.
