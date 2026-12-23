@@ -12,10 +12,10 @@
 use std::ffi::CString;
 use std::path::Path;
 
-use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef};
+use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef, AVPacket};
 use rsmpeg::avfilter::{AVFilter, AVFilterGraph, AVFilterInOut};
-use rsmpeg::avformat::{AVFormatContextOutput, AVStreamRef};
-use rsmpeg::avutil::{AVAudioFifo, AVChannelLayout, AVFrame, av_rescale_q, ra};
+use rsmpeg::avformat::{AVFormatContextOutput, AVStream, AVStreamRef};
+use rsmpeg::avutil::{AVAudioFifo, AVChannelLayout, AVFrame, av_inv_q, av_rescale_q, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use rsmpeg::swresample::SwrContext;
@@ -27,8 +27,9 @@ use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::filter_io;
+use crate::input::start_in_tb;
 use crate::progress::ProgressEmitter;
-use crate::remux::add_copy_stream;
+use crate::remux::{add_copy_stream, language_tag};
 
 #[derive(Default, NifMap)]
 pub(crate) struct TranscodeOpts {
@@ -80,6 +81,46 @@ pub(crate) struct TranscodeStats {
     pub(crate) duration_s: f64,
 }
 
+/// The output container after its header, and what it holds so far.
+struct Muxer {
+    output: AVFormatContextOutput,
+    packets_written: u64,
+    /// The latest end of a packet or an encoded frame, in seconds.
+    end_s: f64,
+}
+
+impl Muxer {
+    /// Write `packet`, whose timestamps are in `tb`, to stream `out_idx`.
+    fn write(
+        &mut self,
+        mut packet: AVPacket,
+        tb: ffi::AVRational,
+        out_idx: i32,
+    ) -> Result<(), NativeError> {
+        let shown = if packet.pts == ffi::AV_NOPTS_VALUE {
+            packet.dts
+        } else {
+            packet.pts
+        };
+        if shown != ffi::AV_NOPTS_VALUE {
+            self.extend_to(shown + packet.duration, tb);
+        }
+        // The muxer can change the time base we asked for in its header.
+        let out_tb = self.output.streams()[out_idx as usize].time_base;
+        packet.rescale_ts(tb, out_tb);
+        packet.set_stream_index(out_idx);
+        self.output.interleaved_write_frame(&mut packet)?;
+        self.packets_written += 1;
+        Ok(())
+    }
+
+    fn extend_to(&mut self, end: i64, tb: ffi::AVRational) {
+        self.end_s = self
+            .end_s
+            .max(end as f64 * f64::from(tb.num) / f64::from(tb.den));
+    }
+}
+
 /// Owns the lifetime-coupled filter graph + its source/sink contexts.
 ///
 /// `AVFilterContextMut` borrows from the graph, so the graph has to
@@ -90,11 +131,7 @@ struct VideoFilterGraph {
 }
 
 enum StreamPipeline {
-    Copy {
-        in_idx: usize,
-        out_idx: i32,
-        in_tb: ffi::AVRational,
-    },
+    Copy { in_idx: usize, out_idx: i32 },
     Video(VideoPipeline),
     Audio(AudioPipeline),
 }
@@ -206,7 +243,6 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
     for (in_idx, stream) in input.streams().iter().enumerate() {
         let codecpar = stream.codecpar();
         let codec_type = codecpar.codec_type;
-        let in_tb = stream.time_base;
 
         if drop_codec_type(codec_type, drop_audio, drop_video, drop_subtitles) {
             // Stream is filtered out entirely; no pipeline entry means
@@ -221,7 +257,6 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                 StreamPipeline::Copy {
                     in_idx,
                     out_idx: add_copy_stream(&mut output, stream),
-                    in_tb,
                 }
             }
             Some(Reencode::Video(codec)) => {
@@ -238,9 +273,7 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
                 streams_reencoded += 1;
                 StreamPipeline::Audio(build_audio_pipeline(
                     &mut output,
-                    &codecpar,
-                    in_idx,
-                    in_tb,
+                    stream,
                     codec,
                     global_header,
                     opts,
@@ -261,13 +294,13 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
         ffi_helpers::set_format_metadata(&mut output, tags);
     }
 
-    let mut header_opts = None;
-    output.write_header(&mut header_opts)?;
+    atomic_output::write_header(&mut output)?;
 
-    let out_time_bases: Vec<ffi::AVRational> =
-        output.streams().iter().map(|s| s.time_base).collect();
-
-    let mut packets_written: u64 = 0;
+    let mut muxer = Muxer {
+        output,
+        packets_written: 0,
+        end_s: 0.0,
+    };
     let mut progress =
         ProgressEmitter::from_av_duration(env, opts.progress, "transcode", input.duration);
     let mut cancel = CancelGuard::new(env);
@@ -278,60 +311,41 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
     // streams keep their offsets against each other.
     let input_start_time = input.start_time;
 
-    while let Some(packet) = input.read_packet()? {
+    while let Some(mut packet) = input.read_packet()? {
         cancel.check()?;
         let idx = packet.stream_index as usize;
         let in_tb = input.streams()[idx].time_base;
+
+        let Some(pipeline) = pipelines.iter_mut().find(|p| p.in_index() == idx) else {
+            continue;
+        };
+
+        let start = start_in_tb(input_start_time, in_tb);
+        if packet.pts != ffi::AV_NOPTS_VALUE {
+            packet.set_pts(packet.pts - start);
+        }
+        if packet.dts != ffi::AV_NOPTS_VALUE {
+            packet.set_dts(packet.dts - start);
+        }
         let pts_s = if packet.pts == ffi::AV_NOPTS_VALUE {
             0.0
         } else {
             packet.pts as f64 * f64::from(in_tb.num) / f64::from(in_tb.den)
         };
 
-        let Some(pipeline) = pipelines.iter_mut().find(|p| p.in_index() == idx) else {
-            continue;
-        };
-
-        let mut packet = packet;
-        if let Some(start) = start_offset_in_tb(input_start_time, in_tb) {
-            if packet.pts != ffi::AV_NOPTS_VALUE {
-                packet.set_pts(packet.pts - start);
-            }
-            if packet.dts != ffi::AV_NOPTS_VALUE {
-                packet.set_dts(packet.dts - start);
-            }
-        }
-
         match pipeline {
-            StreamPipeline::Copy { out_idx, in_tb, .. } => {
-                packet.rescale_ts(*in_tb, out_time_bases[*out_idx as usize]);
-                packet.set_stream_index(*out_idx);
-                output.interleaved_write_frame(&mut packet)?;
-                packets_written += 1;
+            StreamPipeline::Copy { out_idx, .. } => {
+                muxer.write(packet, in_tb, *out_idx)?;
             }
             StreamPipeline::Video(video) => {
-                process_video_packet(
-                    video,
-                    Some(&packet),
-                    &mut output,
-                    &out_time_bases,
-                    &mut packets_written,
-                    &mut cancel,
-                )?;
+                process_video_packet(video, Some(&packet), &mut muxer, &mut cancel)?;
             }
             StreamPipeline::Audio(audio) => {
-                process_audio_packet(
-                    audio,
-                    Some(&packet),
-                    &mut output,
-                    &out_time_bases,
-                    &mut packets_written,
-                    &mut cancel,
-                )?;
+                process_audio_packet(audio, Some(&packet), &mut muxer, &mut cancel)?;
             }
         }
 
-        progress.tick(packets_written, pts_s);
+        progress.tick(muxer.packets_written, pts_s);
     }
 
     // Drain every re-encoded stream. Encoders/filters with buffered
@@ -342,44 +356,31 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
         cancel.check()?;
         match pipeline {
             StreamPipeline::Video(video) => {
-                process_video_packet(
-                    video,
-                    None,
-                    &mut output,
-                    &out_time_bases,
-                    &mut packets_written,
-                    &mut cancel,
-                )?;
+                process_video_packet(video, None, &mut muxer, &mut cancel)?;
             }
             StreamPipeline::Audio(audio) => {
-                process_audio_packet(
-                    audio,
-                    None,
-                    &mut output,
-                    &out_time_bases,
-                    &mut packets_written,
-                    &mut cancel,
-                )?;
+                process_audio_packet(audio, None, &mut muxer, &mut cancel)?;
             }
             StreamPipeline::Copy { .. } => {}
         }
     }
 
     cancel.check()?;
-    output.write_trailer()?;
+    muxer.output.write_trailer()?;
 
-    let duration_s = if input.duration > 0 {
+    // Progress follows the input, so it ends at the input's duration.
+    let input_duration_s = if input.duration > 0 {
         input.duration as f64 / f64::from(ffi::AV_TIME_BASE)
     } else {
         0.0
     };
-    progress.finish(packets_written, duration_s);
+    progress.finish(muxer.packets_written, input_duration_s);
 
     Ok(TranscodeStats {
         streams_copied,
         streams_reencoded,
-        packets_written,
-        duration_s,
+        packets_written: muxer.packets_written,
+        duration_s: muxer.end_s,
     })
 }
 
@@ -387,6 +388,14 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
 enum Reencode<'a> {
     Video(&'a str),
     Audio(&'a str),
+}
+
+/// Keep the language and the disposition flags of a re-encoded track, such
+/// as default or forced. Re-encoded cover art is no picture that a muxer can
+/// attach, so it stays a video track.
+fn label_encoded_stream(output: &mut AVStream, input: &AVStream) {
+    output.set_disposition(input.disposition & !(ffi::AV_DISPOSITION_ATTACHED_PIC as i32));
+    output.set_metadata(language_tag(input));
 }
 
 /// `None` copies the stream. Only video and audio streams are re-encoded.
@@ -511,6 +520,7 @@ fn build_video_pipeline(
     {
         let mut out_stream = output.new_stream();
         out_stream.set_codecpar(encoder.extract_codecpar());
+        label_encoded_stream(&mut out_stream, stream);
         out_stream.set_time_base(encoder.time_base);
         // Matroska and MP4 derive the display size from the stream SAR,
         // not from the codec parameters.
@@ -630,18 +640,19 @@ fn build_video_graph(
 
 fn build_audio_pipeline(
     output: &mut AVFormatContextOutput,
-    codecpar: &rsmpeg::avcodec::AVCodecParametersRef<'_>,
-    in_idx: usize,
-    in_tb: ffi::AVRational,
+    stream: &AVStreamRef<'_>,
     codec: &str,
     global_header: bool,
     opts: &TranscodeOpts,
 ) -> Result<AudioPipeline, NativeError> {
+    let in_idx = stream.index as usize;
+    let in_tb = stream.time_base;
+    let codecpar = stream.codecpar();
     let decoder_codec = AVCodec::find_decoder(codecpar.codec_id).ok_or_else(|| {
         NativeError::new("unsupported", "no decoder available for input audio stream")
     })?;
     let mut decoder = AVCodecContext::new(&decoder_codec);
-    decoder.apply_codecpar(codecpar)?;
+    decoder.apply_codecpar(&codecpar)?;
     crate::audio::default_unspecified_layout(&mut decoder);
     // The decoder moves the timestamps of a frame it trims (Opus and AAC
     // priming) only when it knows the packet time_base.
@@ -651,7 +662,8 @@ fn build_audio_pipeline(
     let encoder_codec = find_encoder_by_name_owned(codec)?;
     let mut encoder = AVCodecContext::new(&encoder_codec);
 
-    let dst_rate = opts.sample_rate.unwrap_or(decoder.sample_rate).max(1);
+    let dst_rate =
+        crate::audio::pick_sample_rate(&encoder_codec, opts.sample_rate, decoder.sample_rate);
     // Share extract_audio's policy: an omitted `:channels` carries a
     // mono/stereo source through, but a surround source (>2 channels)
     // must opt in explicitly rather than be silently downmixed.
@@ -689,6 +701,7 @@ fn build_audio_pipeline(
     {
         let mut out_stream = output.new_stream();
         out_stream.set_codecpar(encoder.extract_codecpar());
+        label_encoded_stream(&mut out_stream, stream);
         out_stream.set_time_base(encoder.time_base);
         out_idx = out_stream.index;
     }
@@ -720,10 +733,8 @@ fn build_audio_pipeline(
 
 fn process_video_packet(
     pipeline: &mut VideoPipeline,
-    packet: Option<&rsmpeg::avcodec::AVPacket>,
-    output: &mut AVFormatContextOutput,
-    out_time_bases: &[ffi::AVRational],
-    packets_written: &mut u64,
+    packet: Option<&AVPacket>,
+    muxer: &mut Muxer,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
     let VideoPipeline {
@@ -761,34 +772,16 @@ fn process_video_packet(
         *next_in_pts = pts + duration;
 
         push_video_frame_through_graph(graph, Some(&frame))?;
-        drain_filter_and_encode(
-            graph,
-            encoder,
-            output,
-            *out_idx,
-            out_time_bases,
-            last_out_pts,
-            packets_written,
-            cancel,
-        )?;
+        drain_filter_and_encode(graph, encoder, muxer, *out_idx, last_out_pts, cancel)?;
     }
 
     if packet.is_none() {
         // Signal EOF to the filter graph, drain everything still buffered
         // there, then flush the encoder.
         push_video_frame_through_graph(graph, None)?;
-        drain_filter_and_encode(
-            graph,
-            encoder,
-            output,
-            *out_idx,
-            out_time_bases,
-            last_out_pts,
-            packets_written,
-            cancel,
-        )?;
+        drain_filter_and_encode(graph, encoder, muxer, *out_idx, last_out_pts, cancel)?;
         encoder.send_frame(None)?;
-        write_drained_packets(encoder, output, *out_idx, out_time_bases, packets_written)?;
+        write_drained_packets(encoder, muxer, *out_idx)?;
     }
     Ok(())
 }
@@ -813,15 +806,12 @@ fn push_video_frame_through_graph(
 /// non-increasing dts. One input frame can yield an unbounded number of
 /// output frames (`tpad`, `loop`, or `reverse` at EOF), so the caller's
 /// liveness is checked per frame.
-#[allow(clippy::too_many_arguments)]
 fn drain_filter_and_encode(
     graph: &VideoFilterGraph,
     encoder: &mut AVCodecContext,
-    output: &mut AVFormatContextOutput,
+    muxer: &mut Muxer,
     out_idx: i32,
-    out_time_bases: &[ffi::AVRational],
     last_out_pts: &mut i64,
-    packets_written: &mut u64,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
     loop {
@@ -859,17 +849,24 @@ fn drain_filter_and_encode(
             .with_detail("encoder", format!("{}x{}", encoder.width, encoder.height)));
         }
 
+        // An encoder can leave the packet duration unset, so take the end
+        // from the frame. A filter can drop the frame's duration too.
+        let duration = if filtered.duration > 0 {
+            filtered.duration
+        } else {
+            av_rescale_q(1, av_inv_q(encoder.framerate), encoder.time_base)
+        };
+        muxer.extend_to(filtered.pts + duration, encoder.time_base);
+
         encoder.send_frame(Some(&filtered))?;
-        write_drained_packets(encoder, output, out_idx, out_time_bases, packets_written)?;
+        write_drained_packets(encoder, muxer, out_idx)?;
     }
 }
 
 fn process_audio_packet(
     pipeline: &mut AudioPipeline,
-    packet: Option<&rsmpeg::avcodec::AVPacket>,
-    output: &mut AVFormatContextOutput,
-    out_time_bases: &[ffi::AVRational],
-    packets_written: &mut u64,
+    packet: Option<&AVPacket>,
+    muxer: &mut Muxer,
     cancel: &mut CancelGuard<'_>,
 ) -> Result<(), NativeError> {
     let AudioPipeline {
@@ -922,10 +919,8 @@ fn process_audio_packet(
             dst_layout,
             &mut clock.next_pts,
             encoder,
-            output,
+            muxer,
             *out_idx,
-            out_time_bases,
-            packets_written,
             false,
         )?;
     }
@@ -952,10 +947,8 @@ fn process_audio_packet(
                 dst_layout,
                 &mut clock.next_pts,
                 encoder,
-                output,
+                muxer,
                 *out_idx,
-                out_time_bases,
-                packets_written,
                 false,
             )?;
         }
@@ -967,14 +960,12 @@ fn process_audio_packet(
             dst_layout,
             &mut clock.next_pts,
             encoder,
-            output,
+            muxer,
             *out_idx,
-            out_time_bases,
-            packets_written,
             true,
         )?;
         encoder.send_frame(None)?;
-        write_drained_packets(encoder, output, *out_idx, out_time_bases, packets_written)?;
+        write_drained_packets(encoder, muxer, *out_idx)?;
     }
     Ok(())
 }
@@ -988,10 +979,8 @@ fn flush_fifo_to_encoder(
     layout: &AVChannelLayout,
     samples_written: &mut i64,
     encoder: &mut AVCodecContext,
-    output: &mut AVFormatContextOutput,
+    muxer: &mut Muxer,
     out_idx: i32,
-    out_time_bases: &[ffi::AVRational],
-    packets_written: &mut u64,
     drain_partial: bool,
 ) -> Result<(), NativeError> {
     let chunk = if frame_size > 0 { frame_size } else { 1024 };
@@ -1008,49 +997,31 @@ fn flush_fifo_to_encoder(
             return Ok(());
         };
         let frame = crate::audio::read_fifo_frame(fifo, take, fmt, sample_rate, layout)?;
-        encode_audio_frame(
-            frame,
-            samples_written,
-            encoder,
-            output,
-            out_idx,
-            out_time_bases,
-            packets_written,
-        )?;
+        encode_audio_frame(frame, samples_written, encoder, muxer, out_idx)?;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn encode_audio_frame(
     mut frame: AVFrame,
     samples_written: &mut i64,
     encoder: &mut AVCodecContext,
-    output: &mut AVFormatContextOutput,
+    muxer: &mut Muxer,
     out_idx: i32,
-    out_time_bases: &[ffi::AVRational],
-    packets_written: &mut u64,
 ) -> Result<(), NativeError> {
     frame.set_pts(*samples_written);
     *samples_written += i64::from(frame.nb_samples);
     encoder.send_frame(Some(&frame))?;
-    write_drained_packets(encoder, output, out_idx, out_time_bases, packets_written)
+    write_drained_packets(encoder, muxer, out_idx)
 }
 
 fn write_drained_packets(
     encoder: &mut AVCodecContext,
-    output: &mut AVFormatContextOutput,
+    muxer: &mut Muxer,
     out_idx: i32,
-    out_time_bases: &[ffi::AVRational],
-    packets_written: &mut u64,
 ) -> Result<(), NativeError> {
     loop {
         match encoder.receive_packet() {
-            Ok(mut packet) => {
-                packet.rescale_ts(encoder.time_base, out_time_bases[out_idx as usize]);
-                packet.set_stream_index(out_idx);
-                output.interleaved_write_frame(&mut packet)?;
-                *packets_written += 1;
-            }
+            Ok(packet) => muxer.write(packet, encoder.time_base, out_idx)?,
             Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => break,
             Err(err) => return Err(err.into()),
         }
@@ -1092,23 +1063,6 @@ fn round_even(n: i32) -> i32 {
     // <= 1. `1 & !1` is 0 (which is an invalid video dimension), so the
     // guard must catch 1 as well as 0 and negative values.
     if n <= 1 { 2 } else { n & !1 }
-}
-
-/// The container start time, rescaled from `AV_TIME_BASE` units into a
-/// stream's time_base, to subtract from every packet. A negative start
-/// moves the packets up, as the ffmpeg CLI does; a muxer would otherwise
-/// cut what lies before zero. `None` when the source already starts at
-/// zero or carries no start time, so the common case adds no work and no
-/// shift.
-fn start_offset_in_tb(start_time: i64, stream_tb: ffi::AVRational) -> Option<i64> {
-    if start_time == ffi::AV_NOPTS_VALUE || start_time == 0 {
-        return None;
-    }
-    let time_base_q = ffi::AVRational {
-        num: 1,
-        den: ffi::AV_TIME_BASE as i32,
-    };
-    Some(av_rescale_q(start_time, time_base_q, stream_tb))
 }
 
 fn drop_codec_type(

@@ -211,6 +211,18 @@ defmodule ExmpegTest do
       end
     end
 
+    test "rejects a process or a buffer of another node without raising" do
+      # External term format of a pid and a reference of node "other@host".
+      node = <<119, 10, "other@host">>
+      pid = :erlang.binary_to_term(<<131, 88, node::binary, 1::32, 0::32, 1::32>>)
+      ref = :erlang.binary_to_term(<<131, 90, 1::16, node::binary, 1::32, 1::32>>)
+
+      assert {:error, %Error{reason: :invalid_request}} =
+               Exmpeg.transcode("in.mp4", "out.mp4", progress: pid)
+
+      assert {:error, %Error{reason: :invalid_request}} = Exmpeg.probe(%Buffer{ref: ref, byte_size: 1})
+    end
+
     test "rejects a non-{key, value} option entry without raising" do
       assert {:error, %Error{reason: :invalid_request, message: msg}} =
                Exmpeg.transcode("in.mp4", "out.mp4", [:fast])

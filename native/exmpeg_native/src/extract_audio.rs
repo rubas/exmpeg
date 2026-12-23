@@ -82,7 +82,8 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
     decoder.set_time_base(stream_time_base);
     decoder.open(None)?;
 
-    let target_rate = pick_sample_rate(&encoder_codec, opts.sample_rate, decoder.sample_rate);
+    let target_rate =
+        crate::audio::pick_sample_rate(&encoder_codec, opts.sample_rate, decoder.sample_rate);
     let target_channels =
         crate::audio::resolve_channels(opts.channels, decoder.ch_layout.nb_channels)?;
     let target_layout = AVChannelLayout::from_nb_channels(target_channels);
@@ -140,8 +141,7 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
         out_stream.set_codecpar(encoder.extract_codecpar());
         out_stream.set_time_base(encoder.time_base);
     }
-    let mut header_opts = None;
-    output.write_header(&mut header_opts)?;
+    atomic_output::write_header(&mut output)?;
 
     // The muxer may override the requested stream time_base during
     // write_header (the Ogg/Opus muxer pins 1/48000); rescale encoder
@@ -367,23 +367,6 @@ fn pick_encoder(ext: Option<&str>) -> Result<AVCodecRef<'static>, NativeError> {
         )
         .with_detail("encoder", codec_name.to_owned())
     })
-}
-
-fn pick_sample_rate(codec: &AVCodecRef<'static>, requested: Option<i32>, src: i32) -> i32 {
-    let candidate = requested.unwrap_or(src).max(1);
-    // The encoder accepts only a fixed list (libopus: 8/12/16/24/48k;
-    // some others have similar lists). Snap to the closest supported
-    // value, which is the candidate itself when the list has it, so we
-    // surface a real output instead of an encoder-open error.
-    codec
-        .supported_samplerates()
-        .and_then(|rates| {
-            rates
-                .iter()
-                .copied()
-                .min_by_key(|rate| (candidate - rate).abs())
-        })
-        .unwrap_or(candidate)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -49,6 +49,27 @@ pub(crate) fn default_unspecified_layout(decoder: &mut AVCodecContext) {
     }
 }
 
+pub(crate) fn pick_sample_rate(
+    codec: &AVCodecRef<'static>,
+    requested: Option<i32>,
+    src: i32,
+) -> i32 {
+    let candidate = requested.unwrap_or(src).max(1);
+    // The encoder accepts only a fixed list (libopus: 8/12/16/24/48k;
+    // some others have similar lists). Snap to the closest supported
+    // value, which is the candidate itself when the list has it, so we
+    // surface a real output instead of an encoder-open error.
+    codec
+        .supported_samplerates()
+        .and_then(|rates| {
+            rates
+                .iter()
+                .copied()
+                .min_by_key(|rate| (candidate - rate).abs())
+        })
+        .unwrap_or(candidate)
+}
+
 pub(crate) fn pick_sample_fmt(codec: &AVCodecRef<'static>, src: i32) -> i32 {
     if let Some(fmts) = codec.sample_fmts() {
         if fmts.contains(&src) {

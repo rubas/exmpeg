@@ -108,10 +108,7 @@ pub(crate) fn concat<P: AsRef<Path>>(
         timings.push(InputTiming::read(input, &mut cancel)?);
     }
 
-    let mut header_opts = None;
-    output
-        .write_header(&mut header_opts)
-        .map_err(crate::errors::classify_write_header_error)?;
+    atomic_output::write_header(&mut output).map_err(crate::errors::classify_write_header_error)?;
 
     // Snapshot the muxer's chosen output time_base. Some muxers (notably
     // mp4) override what we requested at new_stream time; we rescale

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rsmpeg::avformat::{AVFormatContextInput, AVIOContextContainer, AVIOContextCustom};
-use rsmpeg::avutil::{AVDictionary, AVMem};
+use rsmpeg::avutil::{AVDictionary, AVMem, av_rescale_q, ra};
 use rsmpeg::ffi;
 use rustler::types::tuple::get_tuple;
 use rustler::{Binary, Decoder, Env, NifResult, Resource, ResourceArc, Term};
@@ -273,4 +273,14 @@ const IO_BUF_LEN: usize = 64 * 1024;
 pub(crate) fn decode_in<'a>(env: Env<'a>, term: Term<'a>) -> NifResult<InputSource> {
     let _ = env;
     InputSource::decode(term)
+}
+
+/// Where an input starts, in the time base `tb`. An MPEG-TS capture starts
+/// well after zero. `start_time` is the container's, in `AV_TIME_BASE`
+/// units; a container without one starts at zero.
+pub(crate) fn start_in_tb(start_time: i64, tb: ffi::AVRational) -> i64 {
+    if start_time == ffi::AV_NOPTS_VALUE {
+        return 0;
+    }
+    av_rescale_q(start_time, ra(1, ffi::AV_TIME_BASE as i32), tb)
 }
