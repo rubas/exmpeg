@@ -140,6 +140,10 @@ pub(crate) fn read_fifo_into_frame(
 /// etc.) to an output context. Entries whose key or value contain a
 /// NUL byte are silently skipped — they cannot survive a round-trip
 /// through libavformat's C-string-based dictionary.
+///
+/// Call it once every stream is added: Ogg has no container tags, so its
+/// muxer copies them to each stream, where a language of the input would
+/// win over the caller's.
 pub(crate) fn set_format_metadata(output: &mut AVFormatContextOutput, tags: &[(String, String)]) {
     let mut dict: Option<AVDictionary> = None;
     for (k, v) in tags {
@@ -152,6 +156,13 @@ pub(crate) fn set_format_metadata(output: &mut AVFormatContextOutput, tags: &[(S
         });
     }
     if let Some(dict) = dict {
+        let is_ogg = matches!(
+            output.oformat().name().to_bytes(),
+            b"ogg" | b"oga" | b"ogv" | b"opus" | b"spx"
+        );
+        if is_ogg && dict.get(c"language", None, 0).is_some() {
+            clear_stream_languages(output);
+        }
         // SAFETY: `AVDictionary::into_raw` transfers ownership of the
         // underlying `*mut AVDictionary` allocation. We assign it to
         // `output.metadata`, which libavformat takes ownership of and
@@ -160,6 +171,25 @@ pub(crate) fn set_format_metadata(output: &mut AVFormatContextOutput, tags: &[(S
         // context that field is NULL.
         unsafe {
             (*output.as_mut_ptr()).metadata = dict.into_raw().as_ptr();
+        }
+    }
+}
+
+/// Remove the language of every stream of `output`.
+fn clear_stream_languages(output: &mut AVFormatContextOutput) {
+    // SAFETY: `streams` holds `nb_streams` valid pointers, and a value of
+    // NULL makes `av_dict_set` delete the key from the stream's own
+    // dictionary, which may be NULL.
+    unsafe {
+        let ctx = output.as_mut_ptr();
+        for i in 0..(*ctx).nb_streams as usize {
+            let stream = *(*ctx).streams.add(i);
+            ffi::av_dict_set(
+                &raw mut (*stream).metadata,
+                c"language".as_ptr(),
+                std::ptr::null(),
+                0,
+            );
         }
     }
 }
