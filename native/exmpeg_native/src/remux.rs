@@ -186,9 +186,8 @@ pub(crate) fn remux<Q: AsRef<Path>>(
     atomic_output::write_header(&mut output).map_err(crate::errors::classify_write_header_error)?;
 
     let start_s = opts.start_s.unwrap_or(0.0);
-    // In whole microseconds, as in the ffmpeg CLI: 0.1 + 0.2 is a little
-    // more than 0.3 and would let the packet at 0.3 s in.
-    let end_s = opts.duration_s.map(|d| ((start_s + d) * 1e6).round() / 1e6);
+    let end_s = opts.duration_s.map(|d| whole_micros(start_s + d));
+    let start_s = whole_micros(start_s);
 
     let mut packets_written: u64 = 0;
     let mut packets_dropped: u64 = 0;
@@ -224,7 +223,7 @@ pub(crate) fn remux<Q: AsRef<Path>>(
         let origin = start_in_tb(input.start_time, tb);
         let secs = |ts: i64| {
             (ts != ffi::AV_NOPTS_VALUE)
-                .then(|| (ts - origin) as f64 * f64::from(tb.num) / f64::from(tb.den))
+                .then(|| whole_micros((ts - origin) as f64 * f64::from(tb.num) / f64::from(tb.den)))
         };
         let pts_s = secs(packet.pts);
         let dts_s = secs(packet.dts);
@@ -285,6 +284,12 @@ pub(crate) fn remux<Q: AsRef<Path>>(
         packets_dropped,
         streams_copied,
     })
+}
+
+/// Round to a microsecond, so a packet right on an edge of the window
+/// compares as equal: `0.1 + 0.2` is a little more than 0.3.
+fn whole_micros(seconds: f64) -> f64 {
+    (seconds * 1e6).round() / 1e6
 }
 
 fn should_drop(codec_type: i32, drop_audio: bool, drop_video: bool, drop_subtitles: bool) -> bool {

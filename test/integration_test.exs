@@ -187,6 +187,23 @@ defmodule Exmpeg.IntegrationTest do
   end
 
   @tag :tmp_dir
+  test "remux cuts on the frame when a frame time is not exact in decimals", %{tmp_dir: dir} do
+    src = Path.join(dir, "film.mp4")
+    cut = Path.join(dir, "cut.mp4")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc2=s=64x48:r=24:d=1 -c:v libx264 -bf 0 #{src}),
+        env: %{}
+      )
+
+    for frame <- 0..22 do
+      assert {:ok, %{packets_written: 1}} = Exmpeg.remux(src, cut, start_s: frame / 24, duration_s: 1 / 24)
+    end
+  end
+
+  @tag :tmp_dir
   test "extract_frame finds the frame in MPEG-TS and FLV files with B-frames", %{tmp_dir: dir} do
     # Without an index the seek stopped between two keyframes and returned
     # a later frame, or none past the last keyframe.

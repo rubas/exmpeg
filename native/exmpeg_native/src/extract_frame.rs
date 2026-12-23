@@ -225,8 +225,7 @@ fn find_video_stream(
 /// demuxer stops at the target itself, inside a GOP. The decoder then skips
 /// to the next keyframe, or finds none before the end of the file. So step
 /// back, twice as far each time, until a keyframe comes before the target.
-/// Give up a second before `start`: the first keyframe decodes a few frames
-/// before it shows, and the seek goes by decode time.
+/// Without one after `start`, decode from the first packet.
 fn seek_to_keyframe(
     input: &mut AVFormatContextInput,
     video_index: usize,
@@ -241,18 +240,20 @@ fn seek_to_keyframe(
             .seek(video_index as i32, from, backward)
             .or_else(|_| input.seek(video_index as i32, start, backward))
     };
-    let second = av_rescale_q(1, ra(1, 1), input.streams()[video_index].time_base);
-    let mut back: i64 = 0;
-    loop {
-        let from = target.saturating_sub(back);
+    // A second, or one tick where a tick is longer.
+    let mut step = av_rescale_q(1, ra(1, 1), input.streams()[video_index].time_base).max(1);
+    let mut from = target;
+    while from > start {
         seek(input, from)?;
-        let found = keyframe_comes_before(input, video_index, target, cancel)?;
-        if found || from <= start - second {
+        if keyframe_comes_before(input, video_index, target, cancel)? {
             // The check read packets that the decoder needs.
             return Ok(seek(input, from)?);
         }
-        back = back.saturating_mul(2).max(second);
+        from = from.saturating_sub(step);
+        step = step.saturating_mul(2);
     }
+    // The first packet can have a decode time before `start`.
+    Ok(seek(input, i64::MIN / 2)?)
 }
 
 /// Whether the next keyframe of the video stream shows at or before `target`.
