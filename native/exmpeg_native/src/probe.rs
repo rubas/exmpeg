@@ -97,8 +97,7 @@ fn collect_format(input: &AVFormatContextInput) -> ProbeFormat {
     let name = iformat.name().to_string_lossy().into_owned();
     let long_name = iformat
         .long_name()
-        .to_str()
-        .ok()
+        .and_then(|s| s.to_str().ok())
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
