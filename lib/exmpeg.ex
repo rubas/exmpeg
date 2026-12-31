@@ -487,6 +487,8 @@ defmodule Exmpeg do
     cancellation" section of the README says. Without `:fps`, each frame
     keeps its own time and a gap stays a gap.
   - `:video_filter` - an FFmpeg filter chain such as `"crop=iw:ih-8:0:4"`.
+    The filter string must come from your code, never from a user of
+    your app. See the "Untrusted input" section of the README for why.
     It replaces `:width`, `:height`, and `:fps`. The output keeps the
     timestamps the chain produces; a frame whose timestamp does not
     advance is dropped. When the video is re-encoded, a filter that reads

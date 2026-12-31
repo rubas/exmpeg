@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use rsmpeg::avcodec::AVPacket;
 use rsmpeg::avformat::{AVFormatContextOutput, AVOutputFormat, AVStream};
 use rsmpeg::avutil::AVDictionary;
 use rsmpeg::ffi;
@@ -81,6 +82,7 @@ pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStre
     // The muxer rejects a stream whose SAR differs from the one in its
     // codec parameters.
     let sar = copy_sample_aspect_ratio(input);
+    let flv = output.oformat().name() == c"flv";
 
     let mut out_stream = output.new_stream();
     {
@@ -91,6 +93,11 @@ pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStre
         // codec).
         ffi_helpers::clear_codec_tag(&mut codecpar);
         ffi_helpers::set_sample_aspect_ratio(&mut codecpar, sar);
+        // The FLV muxer knows mono and stereo by their layout, and a plain
+        // WAV has only a channel count.
+        if flv {
+            ffi_helpers::default_unspecified_layout(&mut codecpar);
+        }
     }
     out_stream.set_time_base(input.time_base);
     out_stream.set_sample_aspect_ratio(sar);
@@ -105,6 +112,13 @@ pub(crate) fn add_copy_stream(output: &mut AVFormatContextOutput, input: &AVStre
         out_stream.set_metadata(language_tag(input));
     }
     out_stream.index
+}
+
+/// Whether the muxer takes `packet`. An MPEG-PS muxer waits without end for
+/// the data of a last packet that has none, such as an empty WebVTT cue.
+pub(crate) fn takes_packet(output: &AVFormatContextOutput, packet: &AVPacket) -> bool {
+    packet.size > 0
+        || ![c"mpeg", c"vcd", c"svcd", c"vob", c"dvd"].contains(&output.oformat().name())
 }
 
 /// The language of `stream` as the only tag, `None` when it has none. MP4
@@ -215,6 +229,10 @@ pub(crate) fn remux<Q: AsRef<Path>>(
             packets_dropped += 1;
             continue;
         };
+        if !takes_packet(&output, &packet) {
+            packets_dropped += 1;
+            continue;
+        }
 
         let in_stream = &input.streams()[in_index];
         let tb = in_stream.time_base;
