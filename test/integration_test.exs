@@ -1222,6 +1222,31 @@ defmodule Exmpeg.IntegrationTest do
     assert packets in 600..602
   end
 
+  @tag :tmp_dir
+  test "transcode keeps the last frame visible in an MP4", %{tmp_dir: dir} do
+    video = ffmpeg_bytes!(~w(-f lavfi -i testsrc=s=64x64:r=10:d=1 -c:v ffv1 -f matroska pipe:1))
+    out = Path.join(dir, "out.mp4")
+    shown = ~w(-v error -count_frames -show_entries stream=nb_read_frames,duration -of csv=p=0 #{out})
+
+    for encoder <- ["mpeg4", "libx264"], opts <- [[], [fps: {10, 1}], [video_filter: "hflip"]] do
+      assert {:ok, _stats} = Exmpeg.transcode({:memory, video}, out, [video_codec: encoder] ++ opts)
+      assert {"1.000000,10\n", 0} = System.cmd("ffprobe", shown, env: %{})
+    end
+  end
+
+  @tag :tmp_dir
+  test "transcode lets the encoder choose its keyframes", %{tmp_dir: dir} do
+    # FFV1 has only keyframes.
+    video = ffmpeg_bytes!(~w(-f lavfi -i testsrc=s=64x64:r=10:d=1 -c:v ffv1 -f matroska pipe:1))
+    out = Path.join(dir, "out.mp4")
+    keyframes = ~w(-v error -skip_frame nokey -count_frames -show_entries stream=nb_read_frames -of csv=p=0 #{out})
+
+    for encoder <- ["mpeg4", "libx264"] do
+      assert {:ok, %{packets_written: 10}} = Exmpeg.transcode({:memory, video}, out, video_codec: encoder)
+      assert {"1\n", 0} = System.cmd("ffprobe", keyframes, env: %{})
+    end
+  end
+
   test "transcode keeps a 10 fps rate that only the container carries" do
     # FFV1 has no timing in its bitstream, so the decoder reports no frame
     # rate; only Matroska knows the source is 10 fps. Falling back to
