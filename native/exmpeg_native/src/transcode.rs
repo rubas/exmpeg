@@ -531,6 +531,9 @@ fn build_video_pipeline(
         out_stream.set_codecpar(encoder.extract_codecpar());
         label_encoded_stream(&mut out_stream, stream);
         out_stream.set_time_base(encoder.time_base);
+        // The muxer takes the duration of a packet from here when a filter
+        // or the encoder leaves it unset.
+        out_stream.set_avg_frame_rate(encoder.framerate);
         // Matroska and MP4 derive the display size from the stream SAR,
         // not from the codec parameters.
         out_stream.set_sample_aspect_ratio(out_sar);

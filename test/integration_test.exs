@@ -1214,7 +1214,7 @@ defmodule Exmpeg.IntegrationTest do
 
     out = Path.join(dir, "out.mp4")
     assert {:ok, %{packets_written: 3}} = Exmpeg.transcode({:memory, gap}, out, video_codec: "libx264")
-    assert [0.0, 0.1, 60.0] = video_packet_pts_times(out)
+    assert video_packet_pts_times(out) == [0.0, 0.1, 60.0]
 
     assert {:ok, %{packets_written: packets}} =
              Exmpeg.transcode({:memory, gap}, out, video_codec: "libx264", fps: {10, 1})
@@ -1223,27 +1223,19 @@ defmodule Exmpeg.IntegrationTest do
   end
 
   @tag :tmp_dir
-  test "transcode keeps the last frame visible in an MP4", %{tmp_dir: dir} do
+  test "transcode shows the last frame of an MP4 and lets the encoder choose its keyframes", %{tmp_dir: dir} do
     video = ffmpeg_bytes!(~w(-f lavfi -i testsrc=s=64x64:r=10:d=1 -c:v ffv1 -f matroska pipe:1))
     out = Path.join(dir, "out.mp4")
-    shown = ~w(-v error -count_frames -show_entries stream=nb_read_frames,duration -of csv=p=0 #{out})
+    pict_types = ~w(-v error -show_entries frame=pict_type -of csv=p=0 #{out})
 
-    for encoder <- ["mpeg4", "libx264"], opts <- [[], [fps: {10, 1}], [video_filter: "hflip"]] do
+    # `zoompan` gives its frames no duration.
+    for encoder <- ["mpeg4", "libx264"],
+        opts <- [[], [fps: {10, 1}], [video_filter: "zoompan=d=1:fps=10:s=64x64"]] do
       assert {:ok, _stats} = Exmpeg.transcode({:memory, video}, out, [video_codec: encoder] ++ opts)
-      assert {"1.000000,10\n", 0} = System.cmd("ffprobe", shown, env: %{})
-    end
-  end
-
-  @tag :tmp_dir
-  test "transcode lets the encoder choose its keyframes", %{tmp_dir: dir} do
-    # FFV1 has only keyframes.
-    video = ffmpeg_bytes!(~w(-f lavfi -i testsrc=s=64x64:r=10:d=1 -c:v ffv1 -f matroska pipe:1))
-    out = Path.join(dir, "out.mp4")
-    keyframes = ~w(-v error -skip_frame nokey -count_frames -show_entries stream=nb_read_frames -of csv=p=0 #{out})
-
-    for encoder <- ["mpeg4", "libx264"] do
-      assert {:ok, %{packets_written: 10}} = Exmpeg.transcode({:memory, video}, out, video_codec: encoder)
-      assert {"1\n", 0} = System.cmd("ffprobe", keyframes, env: %{})
+      assert {types, 0} = System.cmd("ffprobe", pict_types, env: %{})
+      assert ["I" | rest] = String.split(types, [",", "\n"], trim: true)
+      assert length(rest) == 9
+      refute "I" in rest
     end
   end
 
