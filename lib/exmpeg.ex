@@ -480,6 +480,8 @@ defmodule Exmpeg do
     aspect ratio changes instead, as with the `ffmpeg` `scale` filter.
   - `:fps` - target framerate as `{num, den}`. Defaults to the source.
   - `:video_filter` - an FFmpeg filter chain such as `"crop=iw:ih-8:0:4"`.
+    The filter string must come from your code, never from a user of
+    your app. See the "Untrusted input" section of the README for why.
     It replaces `:width`, `:height`, and `:fps`. The output keeps the
     timestamps the chain produces; a frame whose timestamp does not
     advance is dropped. When the video is re-encoded, a filter that reads

@@ -11,6 +11,11 @@
   `extract_frame/3` now writes the frame at its own size, and
   `extract_audio/3` returns
   `{:error, %Exmpeg.Error{reason: :unsupported}}`.
+- The README no longer says that you can pass a user's filter string as the
+  `:video_filter` of `transcode/3`. Some filters of FFmpeg have memory
+  bugs that a filter string can reach, and they run inside the BEAM. Write
+  the string yourself, or run FFmpeg for your users in a separate,
+  sandboxed OS process.
 - FFmpeg ends the process on some inputs instead of returning an error,
   and the BEAM ends with it. exmpeg now returns
   `{:error, %Exmpeg.Error{reason: :unsupported}}` before that happens for
