@@ -153,29 +153,37 @@ the input kind:
 Single-file demuxers such as mp4 and mkv do no nested opens, so the
 whitelist does not affect them.
 
-You can pass a user's filter string as the `:video_filter` of
-`transcode/3`. Before FFmpeg creates any filter, exmpeg reads the string
-with FFmpeg's own graph parser. It rejects every filter of FFmpeg 9.0 that
-opens a file or URL, loads a plugin or a model, opens a socket, or captures
-the screen, such as `movie`, `subtitles`, `lut3d`, `frei0r`, `ladspa`, and
-`zmq`. For most filters with an optional file, exmpeg rejects only the
-option that names the file, such as `psfile` of `curves`, `debug_kdtree` of
-`paletteuse`, and `fontfile` of `drawtext`. Without `fontfile`, `drawtext`
-needs a build with Fontconfig. The call returns
-`{:error, %Exmpeg.Error{reason: :invalid_request}}`, and `details` names
-the `"filter"`. When exmpeg rejects only an option, `details` names the
-`"option"` too. The check runs in the precompiled NIF and in a source
-build. A source build against an FFmpeg newer than 9.0 can have a filter
-that the check does not know.
+The `:video_filter` string of `transcode/3` must come from your code,
+never from a user of your app. FFmpeg has hundreds of filters that run
+inside the BEAM. Some have memory bugs a filter string can reach. If one
+triggers, the whole VM crashes or its memory gets overwritten in a way
+exmpeg can't catch. If your users need to write their own filters, run
+FFmpeg for them in a separate, sandboxed OS process instead.
 
-The filter string still decides how much work a call does, and exmpeg
-limits none of it. A filter can scale frames far past the 16384-pixel limit
-of `:width` and `:height`, repeat frames without end (`loop`), hold every
-frame in memory (`reverse`), sleep (`realtime`), or loop inside an
-expression (`geq=lum='while(1,1)'`). A cancel stops the work only between
-frames, as described in [Errors and cancellation](#errors-and-cancellation).
-So a filter that never finishes a frame holds a dirty scheduler thread
-until the BEAM exits.
+As a second line of defence, exmpeg still rejects filters that reach
+outside the filter graph. Before FFmpeg creates any filter, exmpeg reads
+the string with FFmpeg's own graph parser. It rejects every filter of
+FFmpeg 9.0 that opens a file or URL, loads a plugin or a model, opens a
+socket or captures the screen, such as `movie`, `subtitles`, `lut3d`,
+`frei0r`, `ladspa` and `zmq`. For most filters with an optional file,
+exmpeg rejects only the option that names the file, such as `psfile` of
+`curves`, `debug_kdtree` of `paletteuse` and `fontfile` of `drawtext`.
+Without `fontfile`, `drawtext` needs a build with Fontconfig. The call
+returns `{:error, %Exmpeg.Error{reason: :invalid_request}}`. In that
+error, `details` names the `"filter"`. When exmpeg rejects only an
+option, `details` names the `"option"` too. The check runs in the
+precompiled NIF and in a source build. A source build against an FFmpeg
+newer than 9.0 can have a filter that the check does not know.
+
+The filter string still decides how much work a call does with no limit
+from exmpeg. A filter can scale frames far past the 16384-pixel limit of
+`:width` and `:height`, repeat frames without end (`loop`), hold every
+frame in memory (`reverse`), sleep (`realtime`) or loop inside an
+expression (`geq=lum='while(1,1)'`). A cancel stops the work only
+between frames, as described in
+[Errors and cancellation](#errors-and-cancellation). So a filter that
+never finishes a frame holds a dirty scheduler thread until the BEAM
+exits.
 
 ## Safety
 
