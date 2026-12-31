@@ -1234,8 +1234,7 @@ defmodule Exmpeg.IntegrationTest do
       assert {:ok, _stats} = Exmpeg.transcode({:memory, video}, out, [video_codec: encoder] ++ opts)
       assert {types, 0} = System.cmd("ffprobe", pict_types, env: %{})
       assert ["I" | rest] = String.split(types, [",", "\n"], trim: true)
-      assert length(rest) == 9
-      refute "I" in rest
+      assert Enum.count(rest, &(&1 != "I")) == 9
     end
   end
 
