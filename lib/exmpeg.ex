@@ -478,7 +478,12 @@ defmodule Exmpeg do
     to the nearest even value. The output keeps the source display
     aspect ratio: when both are given in another proportion, the sample
     aspect ratio changes instead, as with the `ffmpeg` `scale` filter.
-  - `:fps` - target framerate as `{num, den}`. Defaults to the source.
+  - `:fps` - target frame rate as `{num, den}`, which gives the output a
+    constant rate and makes FFmpeg fill any gap in the input with copies
+    of the last frame, however long the gap is. A tiny file can claim a
+    gap of years, so check `duration_s` from `probe/1` on an upload
+    before passing `:fps`. Without `:fps`, each frame keeps its own time
+    and a gap stays a gap.
   - `:video_filter` - an FFmpeg filter chain such as `"crop=iw:ih-8:0:4"`.
     It replaces `:width`, `:height`, and `:fps`. The output keeps the
     timestamps the chain produces; a frame whose timestamp does not

@@ -1066,6 +1066,28 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  @tag :tmp_dir
+  test "transcode repeats frames in a gap only for :fps", %{tmp_dir: dir} do
+    src = Path.join(dir, "gap.mkv")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc=s=64x64:r=10:d=0.3 -vf) ++
+          ["setpts='if(gt(N,1),60/TB,PTS)'"] ++ ~w(-fps_mode passthrough -c:v mjpeg #{src}),
+        env: %{}
+      )
+
+    out = Path.join(dir, "out.mp4")
+    assert {:ok, %{packets_written: 3}} = Exmpeg.transcode(src, out, video_codec: "libx264")
+    assert [0.0, 0.1, 60.0] = video_packet_pts_times(out)
+
+    assert {:ok, %{packets_written: packets}} =
+             Exmpeg.transcode(src, out, video_codec: "libx264", fps: {10, 1})
+
+    assert packets in 600..602
+  end
+
   test "transcode keeps a 10 fps rate that only the container carries" do
     # FFV1 has no timing in its bitstream, so the decoder reports no frame
     # rate; only Matroska knows the source is 10 fps. Falling back to

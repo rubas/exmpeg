@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- `transcode/3` without `:fps` leaves a gap in the video as a gap, as the
+  `ffmpeg` CLI does for MP4 and Matroska. Before, it filled each gap with
+  copies of the last frame, so a file of a few hundred bytes with years
+  between two frames kept the call busy and filled the disk. Pass `:fps`
+  for an output with a constant rate.
+
 ### Fixed
 
 - `probe/1` works in a source build against an FFmpeg that was configured
