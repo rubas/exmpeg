@@ -24,30 +24,37 @@ pub(crate) fn send_frame(
 }
 
 fn check_format(encoder: &AVCodecContext, frame: &AVFrame) -> Result<(), NativeError> {
-    let (same, message, got, expected) = if encoder.codec_type == ffi::AVMEDIA_TYPE_VIDEO {
-        (
-            (frame.width, frame.height, frame.format)
-                == (encoder.width, encoder.height, encoder.pix_fmt),
+    if encoder.codec_type == ffi::AVMEDIA_TYPE_VIDEO {
+        if (frame.width, frame.height, frame.format)
+            == (encoder.width, encoder.height, encoder.pix_fmt)
+        {
+            return Ok(());
+        }
+        return Err(NativeError::new(
+            "unsupported",
             "video frames change size or pixel format mid-stream",
-            format!("{}x{}", frame.width, frame.height),
-            format!("{}x{}", encoder.width, encoder.height),
         )
-    } else {
-        let describe = |rate, channels| format!("{rate} Hz, {channels} channels");
-        (
-            (frame.format, frame.sample_rate) == (encoder.sample_fmt, encoder.sample_rate)
-                && ffi_helpers::channel_layouts_equal(&frame.ch_layout, &encoder.ch_layout),
-            "audio frames change sample format, sample rate, or channel layout mid-stream",
-            describe(frame.sample_rate, frame.ch_layout.nb_channels),
-            describe(encoder.sample_rate, encoder.ch_layout.nb_channels),
-        )
-    };
-    if same {
+        .with_detail("frame", format!("{}x{}", frame.width, frame.height))
+        .with_detail("encoder", format!("{}x{}", encoder.width, encoder.height)));
+    }
+    if (frame.format, frame.sample_rate) == (encoder.sample_fmt, encoder.sample_rate)
+        && ffi_helpers::channel_layouts_equal(&frame.ch_layout, &encoder.ch_layout)
+    {
         return Ok(());
     }
-    Err(NativeError::new("unsupported", message)
-        .with_detail("frame", got)
-        .with_detail("encoder", expected))
+    let describe = |rate, channels| format!("{rate} Hz, {channels} channels");
+    Err(NativeError::new(
+        "unsupported",
+        "audio frames change sample format, sample rate or channel layout mid-stream",
+    )
+    .with_detail(
+        "frame",
+        describe(frame.sample_rate, frame.ch_layout.nb_channels),
+    )
+    .with_detail(
+        "encoder",
+        describe(encoder.sample_rate, encoder.ch_layout.nb_channels),
+    ))
 }
 
 #[cfg(test)]

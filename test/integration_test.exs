@@ -302,10 +302,8 @@ defmodule Exmpeg.IntegrationTest do
     # is no longer the size of the frame.
     video =
       for {size, duration} <- [{"64x64", 0.1}, {"64x2048", 0.3}], into: "" do
-        path = Path.join(dir, "#{size}.h264")
         source = "testsrc2=s=#{size}:r=10:d=#{duration}"
-        {_, 0} = System.cmd("ffmpeg", ~w(-v error -f lavfi -i #{source} -c:v libx264 #{path}), env: %{})
-        File.read!(path)
+        ffmpeg_bytes!(~w(-f lavfi -i #{source} -c:v libx264 -f h264))
       end
 
     for {name, opts, size} <- [{"own.png", [], 64}, {"wide.jpg", [width: 320], 320}] do
@@ -371,25 +369,20 @@ defmodule Exmpeg.IntegrationTest do
 
   @tag :tmp_dir
   test "extract_audio rejects a stream whose channel count changes on the way", %{tmp_dir: dir} do
-    # FLAC allows a new channel count in every frame. The first frames
-    # match the WAV output, so they go to the encoder without a resampler,
-    # and the encoder reads each later frame as stereo too.
-    [stereo, mono] =
-      for channels <- [2, 1] do
-        path = Path.join(dir, "#{channels}.flac")
-
-        {_, 0} =
-          System.cmd("ffmpeg", ~w(-v error -f lavfi -i sine=duration=0.5 -ac #{channels} -c:a flac #{path}), env: %{})
-
-        File.read!(path)
+    # FLAC allows a new channel count in every frame. At the rate of the
+    # input, the first frames go to the encoder of the WAV without a
+    # resampler, and the encoder reads each later frame as stereo too.
+    audio =
+      for {channels, header} <- [{2, 1}, {1, 0}], into: "" do
+        ffmpeg_bytes!(~w(-f lavfi -i sine=duration=0.5 -ac #{channels} -write_header #{header} -f flac))
       end
 
     out = Path.join(dir, "out.wav")
 
-    assert {:error, %Exmpeg.Error{reason: :unsupported}} =
-             Exmpeg.extract_audio({:memory, stereo <> flac_frames(mono)}, out)
-
-    refute File.exists?(out)
+    for opts <- [[], [sample_rate: 16_000]] do
+      assert {:error, %Exmpeg.Error{reason: :unsupported}} = Exmpeg.extract_audio({:memory, audio}, out, opts)
+      refute File.exists?(out)
+    end
   end
 
   test "concat joins three copies into a 6 s output", %{clip: clip} do
@@ -2237,11 +2230,9 @@ defmodule Exmpeg.IntegrationTest do
     assert eventually(fn -> partials_for(out) == [] and not File.exists?(out) end, 2_000)
   end
 
-  # The frames of a FLAC file without its marker and metadata blocks.
-  defp flac_frames(<<"fLaC", blocks::binary>>), do: skip_flac_metadata(blocks)
-
-  defp skip_flac_metadata(<<last::1, _type::7, size::24, _::binary-size(size), rest::binary>>) do
-    if last == 1, do: rest, else: skip_flac_metadata(rest)
+  defp ffmpeg_bytes!(args) do
+    {bytes, 0} = System.cmd("ffmpeg", ~w(-v error) ++ args ++ ["pipe:1"], env: %{})
+    bytes
   end
 
   # Setting byte_rate and block_align to 0 makes FFmpeg's WAV demuxer hand
