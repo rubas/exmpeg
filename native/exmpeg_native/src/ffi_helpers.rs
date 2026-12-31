@@ -37,6 +37,20 @@ pub(crate) fn channel_layouts_equal(a: &ffi::AVChannelLayout, b: &ffi::AVChannel
     unsafe { ffi::av_channel_layout_compare(a, b) == 0 }
 }
 
+/// Give an unspecified channel order the default layout for its channel
+/// count, as `audio::default_unspecified_layout` does for a decoder.
+pub(crate) fn default_unspecified_layout(codecpar: &mut AVCodecParameters) {
+    if codecpar.ch_layout.order == ffi::AV_CHANNEL_ORDER_UNSPEC {
+        // SAFETY: `codecpar` is valid for the exclusive borrow. A layout with
+        // an unspecified order owns no memory, so nothing leaks when
+        // `av_channel_layout_default` overwrites it.
+        unsafe {
+            let layout = &raw mut (*codecpar.as_mut_ptr()).ch_layout;
+            ffi::av_channel_layout_default(layout, (*layout).nb_channels);
+        }
+    }
+}
+
 /// The registered name of `id`, such as `h264` or `pcm_s16le`.
 pub(crate) fn codec_name(id: ffi::AVCodecID) -> &'static CStr {
     // SAFETY: `avcodec_get_name` never returns NULL: it returns a static

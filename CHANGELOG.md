@@ -2,8 +2,29 @@
 
 ## Unreleased
 
+### Security
+
+- FFmpeg ends the process on some inputs instead of returning an error,
+  and the BEAM ends with it. exmpeg now returns
+  `{:error, %Exmpeg.Error{reason: :unsupported}}` before that happens for
+  raw Bayer video with an odd height and XYZ video with undefined color
+  primaries in `transcode/3`, and for audio that an FLV output has no
+  header for in `remux/3`, `concat/3` and `transcode/3`.
+- `remux/3`, `concat/3` and `transcode/3` return for an input with empty
+  packets, such as an empty WebVTT cue, and an MPEG-PS output (`.mpg`,
+  `.vob`). Before, the call could run without end and fill the log.
+
+### Changed
+
+- `transcode/3` returns `:unsupported` when the output container can't
+  hold one of the codecs, like `remux/3` and `concat/3`. Before, it
+  returned `:io_error`.
+
 ### Fixed
 
+- A plain WAV fits into an FLV output. Before, the BEAM crashed.
+- `concat/3` joins MPEG-TS and MPEG-PS inputs into an ASF or WMV output.
+  Before, the BEAM crashed.
 - `probe/1` works in a source build against an FFmpeg that was configured
   with `--enable-small`, and returns `long_name: nil`. Before, it crashed
   the BEAM.

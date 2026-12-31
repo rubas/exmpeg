@@ -35,7 +35,7 @@ use crate::cancel::CancelGuard;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::progress::ProgressEmitter;
-use crate::remux::{add_copy_stream, copy_sample_aspect_ratio};
+use crate::remux::{add_copy_stream, copy_sample_aspect_ratio, takes_packet};
 
 const AV_TIME_BASE_Q: ffi::AVRational = ffi::AVRational {
     num: 1,
@@ -291,7 +291,7 @@ fn process_input(
     while let Some(mut packet) = input.read_packet()? {
         cancel.check()?;
         let idx = packet.stream_index as usize;
-        if idx >= out_time_bases.len() {
+        if idx >= out_time_bases.len() || !takes_packet(output, &packet) {
             continue;
         }
         let in_tb = input.streams()[idx].time_base;
@@ -374,7 +374,15 @@ fn process_input(
         // surfaces as non-monotonic dts. Each input is already correctly
         // interleaved by the demuxer, so handing packets to the muxer in
         // arrival order produces a valid output.
-        output.write_frame(&mut packet)?;
+        //
+        // The ASF muxer is the exception. It ends the process on a packet
+        // that decodes before an earlier one, also one of another stream,
+        // and MPEG-TS and MPEG-PS inputs hold such packets.
+        if output.oformat().name() == c"asf" {
+            output.interleaved_write_frame(&mut packet)?;
+        } else {
+            output.write_frame(&mut packet)?;
+        }
         packets_written += 1;
     }
     Ok(packets_written)

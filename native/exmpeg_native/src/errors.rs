@@ -51,7 +51,11 @@ impl From<rsmpeg::error::RsmpegError> for NativeError {
     }
 }
 
-/// Classify a `write_header` failure on a copy op (remux, concat). The
+/// `AVERROR(EINVAL)`. EINVAL is 22 on every supported platform, and
+/// FFmpeg negates the errno.
+pub(crate) const AVERROR_EINVAL: i32 = -22;
+
+/// Classify a `write_header` failure of remux, concat and transcode. The
 /// streams and output file are already set up by that point, so a codec
 /// the chosen muxer cannot hold (e.g. h264 into a `.wav`) fails with
 /// AVERROR(EINVAL) - map only that to `unsupported`. Any other failure
@@ -62,13 +66,10 @@ impl From<rsmpeg::error::RsmpegError> for NativeError {
 /// case is caught earlier with an explicit muxer lookup, so this does not
 /// shadow a missing muxer.
 pub(crate) fn classify_write_header_error(err: rsmpeg::error::RsmpegError) -> NativeError {
-    // EINVAL is 22 on every supported platform; FFmpeg's `AVERROR(e)`
-    // negates the errno.
-    const AVERROR_EINVAL: i32 = -22;
     if matches!(err, rsmpeg::error::RsmpegError::AVError(code) if code == AVERROR_EINVAL) {
         return NativeError::new(
             "unsupported",
-            "output container does not support one of the input codecs",
+            "output container does not support one of the codecs",
         )
         .with_detail("cause", format!("{err}"));
     }
