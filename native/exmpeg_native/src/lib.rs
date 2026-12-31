@@ -13,6 +13,7 @@ mod atomic_output;
 mod audio;
 mod cancel;
 mod concat;
+mod encode;
 #[cfg(all(test, target_os = "linux"))]
 mod enif_stubs;
 mod errors;

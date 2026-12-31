@@ -19,6 +19,7 @@ use rustler::{Env, NifMap};
 
 use crate::atomic_output;
 use crate::cancel::CancelGuard;
+use crate::encode::send_frame;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::progress::ProgressEmitter;
@@ -326,7 +327,7 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
         )?;
     }
 
-    encoder.send_frame(None)?;
+    send_frame(&mut encoder, None)?;
     write_drained_packets(&mut encoder, &mut output, out_tb, &mut packets_written)?;
 
     output.write_trailer()?;
@@ -402,7 +403,7 @@ fn drain_fifo(
         frame.set_pts(*samples_written as i64);
         *samples_written += take as u64;
 
-        encoder.send_frame(Some(&frame))?;
+        send_frame(encoder, Some(&frame))?;
         write_drained_packets(encoder, output, out_tb, packets_written)?;
     }
 }
@@ -420,7 +421,7 @@ fn encode_pcm_frame(
 ) -> Result<(), NativeError> {
     frame.set_pts(*samples_written as i64);
     *samples_written += u64::try_from(frame.nb_samples).unwrap_or(0);
-    encoder.send_frame(Some(&frame))?;
+    send_frame(encoder, Some(&frame))?;
     write_drained_packets(encoder, output, out_tb, packets_written)?;
     Ok(())
 }
