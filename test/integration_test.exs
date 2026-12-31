@@ -1214,12 +1214,28 @@ defmodule Exmpeg.IntegrationTest do
 
     out = Path.join(dir, "out.mp4")
     assert {:ok, %{packets_written: 3}} = Exmpeg.transcode({:memory, gap}, out, video_codec: "libx264")
-    assert [0.0, 0.1, 60.0] = video_packet_pts_times(out)
+    assert video_packet_pts_times(out) == [0.0, 0.1, 60.0]
 
     assert {:ok, %{packets_written: packets}} =
              Exmpeg.transcode({:memory, gap}, out, video_codec: "libx264", fps: {10, 1})
 
     assert packets in 600..602
+  end
+
+  @tag :tmp_dir
+  test "transcode shows the last frame of an MP4 and lets the encoder choose its keyframes", %{tmp_dir: dir} do
+    video = ffmpeg_bytes!(~w(-f lavfi -i testsrc=s=64x64:r=10:d=1 -c:v ffv1 -f matroska pipe:1))
+    out = Path.join(dir, "out.mp4")
+    pict_types = ~w(-v error -show_entries frame=pict_type -of csv=p=0 #{out})
+
+    # `zoompan` gives its frames no duration.
+    for encoder <- ["mpeg4", "libx264"],
+        opts <- [[], [fps: {10, 1}], [video_filter: "zoompan=d=1:fps=10:s=64x64"]] do
+      assert {:ok, _stats} = Exmpeg.transcode({:memory, video}, out, [video_codec: encoder] ++ opts)
+      assert {types, 0} = System.cmd("ffprobe", pict_types, env: %{})
+      assert ["I" | rest] = String.split(types, [",", "\n"], trim: true)
+      assert Enum.count(rest, &(&1 != "I")) == 9
+    end
   end
 
   test "transcode keeps a 10 fps rate that only the container carries" do

@@ -41,6 +41,12 @@
 - A plain WAV fits into an FLV output. Before, the BEAM crashed.
 - `concat/3` joins MPEG-TS and MPEG-PS inputs into an ASF or WMV output.
   Before, the BEAM crashed.
+- An MP4 output of `transcode/3` shows its last frame. Before, players hid
+  it.
+- `transcode/3` lets the encoder choose its keyframes. Before, each frame
+  kept the type it had in the input, so a ProRes, MJPEG or FFV1 input gave
+  only keyframes. A test clip with `libx264` was more than twice as large
+  as it is now.
 - `probe/1` works in a source build against an FFmpeg that was configured
   with `--enable-small`, and returns `long_name: nil`. Before, it crashed
   the BEAM.

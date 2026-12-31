@@ -517,6 +517,9 @@ fn build_video_pipeline(
     if let Some(br) = opts.video_bitrate {
         encoder.set_bit_rate(br);
     }
+    // Without this flag the encoder drops the duration of each frame, and an
+    // MP4 edit list that ends at the start of the last frame hides it.
+    encoder.set_flags(encoder.flags | ffi::AV_CODEC_FLAG_FRAME_DURATION as i32);
     if global_header {
         encoder.set_flags(encoder.flags | ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32);
     }
@@ -528,6 +531,9 @@ fn build_video_pipeline(
         out_stream.set_codecpar(encoder.extract_codecpar());
         label_encoded_stream(&mut out_stream, stream);
         out_stream.set_time_base(encoder.time_base);
+        // The muxer takes the duration of a packet from here when a filter
+        // or the encoder leaves it unset.
+        out_stream.set_avg_frame_rate(encoder.framerate);
         // Matroska and MP4 derive the display size from the stream SAR,
         // not from the codec parameters.
         out_stream.set_sample_aspect_ratio(out_sar);
@@ -856,7 +862,7 @@ fn drain_filter_and_encode(
             .graph
             .get_filter(c"out")
             .ok_or_else(|| NativeError::new("runtime_error", "buffersink context vanished"))?;
-        let filtered = match sink.buffersink_get_frame(None) {
+        let mut filtered = match sink.buffersink_get_frame(None) {
             Ok(f) => f,
             Err(RsmpegError::BufferSinkDrainError | RsmpegError::BufferSinkEofError) => {
                 return Ok(());
@@ -879,6 +885,9 @@ fn drain_filter_and_encode(
         };
         muxer.extend_to(filtered.pts + duration, encoder.time_base);
 
+        // The frame still has the type it had in the input, and an encoder
+        // takes that as an order: a ProRes input would give only keyframes.
+        filtered.set_pict_type(ffi::AV_PICTURE_TYPE_NONE);
         send_frame(encoder, Some(&filtered))?;
         write_drained_packets(encoder, muxer, out_idx)?;
     }
