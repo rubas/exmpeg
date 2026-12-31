@@ -478,7 +478,14 @@ defmodule Exmpeg do
     to the nearest even value. The output keeps the source display
     aspect ratio: when both are given in another proportion, the sample
     aspect ratio changes instead, as with the `ffmpeg` `scale` filter.
-  - `:fps` - target framerate as `{num, den}`. Defaults to the source.
+  - `:fps` - target frame rate as `{num, den}`, which gives the output a
+    constant rate and makes FFmpeg fill any gap in the input with copies
+    of the last frame, however long the gap is. A tiny file can claim a
+    gap of years, so for an upload run the call in a process with a time
+    limit, such as a `Task` you shut down. Once that process exits, exmpeg
+    stops the work and removes the partial output, as the "Errors and
+    cancellation" section of the README says. Without `:fps`, each frame
+    keeps its own time and a gap stays a gap.
   - `:video_filter` - an FFmpeg filter chain such as `"crop=iw:ih-8:0:4"`.
     The filter string must come from your code, never from a user of
     your app. See the "Untrusted input" section of the README for why.

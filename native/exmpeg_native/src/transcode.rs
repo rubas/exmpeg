@@ -471,9 +471,8 @@ fn build_video_pipeline(
         .guess_framerate()
         .filter(|r| r.num > 0 && r.den > 0)
         .map_or((25, 1), |r| (r.num, r.den));
-    let fps = opts.fps.unwrap_or(src_fps);
 
-    let filter_spec = build_video_filter_spec(opts, heuristic_w, heuristic_h, fps, dst_fmt);
+    let filter_spec = build_video_filter_spec(opts, heuristic_w, heuristic_h, src_fps, dst_fmt);
     let graph = build_video_graph(src_w, src_h, src_fmt, in_tb, src_sar, src_fps, &filter_spec)?;
 
     // Use the post-config buffersink dimensions / pix_fmt / sample aspect
@@ -551,7 +550,7 @@ fn build_video_filter_spec(
     opts: &TranscodeOpts,
     dst_w: i32,
     dst_h: i32,
-    fps: (i32, i32),
+    src_fps: (i32, i32),
     dst_fmt: i32,
 ) -> String {
     // User-supplied filter chain takes precedence and we simply pin the
@@ -561,17 +560,16 @@ fn build_video_filter_spec(
     if let Some(user) = opts.video_filter.as_deref() {
         return format!("{user},{pix_fmt_pin}");
     }
-    // Defense in depth: the Elixir validator already rejects fps tuples
-    // with a non-positive denominator, but a 0-denom slipping through
-    // here would emit `fps=N/0` and break the filter graph at parse
-    // time. Substitute a sensible default rather than producing an
-    // invalid spec.
-    let (fps_num, fps_den) = if fps.0 <= 0 || fps.1 <= 0 {
-        (25, 1)
-    } else {
-        fps
+    // The `fps` filter repeats a frame until the next one, and a file of a
+    // few hundred bytes can put years between two frames. So use it only
+    // when the caller asks for a constant rate. `settb` puts the frames on
+    // the same grid, the rate of the source, and leaves each gap alone, as
+    // the ffmpeg CLI does for MP4 and Matroska.
+    let rate = match opts.fps {
+        Some((num, den)) => format!("fps={num}/{den}"),
+        None => format!("settb={}/{}", src_fps.1, src_fps.0),
     };
-    format!("scale={dst_w}:{dst_h},fps={fps_num}/{fps_den},{pix_fmt_pin}")
+    format!("scale={dst_w}:{dst_h},{rate},{pix_fmt_pin}")
 }
 
 fn build_video_graph(

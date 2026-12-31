@@ -31,6 +31,10 @@
 - `transcode/3` returns `:unsupported` when the output container can't
   hold one of the codecs, like `remux/3` and `concat/3`. Before, it
   returned `:io_error`.
+- `transcode/3` without `:fps` leaves a gap in the video as a gap, as the
+  `ffmpeg` CLI does for MP4 and Matroska. Before, it filled each gap with
+  copies of the last frame, so a small file with a long gap kept the call
+  busy and filled the disk. Pass `:fps` for an output with a constant rate.
 
 ### Fixed
 
