@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Security
+
+- The README no longer says that you can pass a user's filter string as the
+  `:video_filter` of `transcode/3`. Some filters of FFmpeg have memory
+  bugs that a filter string can reach, and they run inside the BEAM. Write
+  the string yourself, or run FFmpeg for your users in a separate,
+  sandboxed OS process.
+
 ### Fixed
 
 - `probe/1` works in a source build against an FFmpeg that was configured
