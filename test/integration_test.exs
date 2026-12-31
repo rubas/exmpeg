@@ -313,6 +313,110 @@ defmodule Exmpeg.IntegrationTest do
     end
   end
 
+  # FFmpeg ends the process on the input of each of the next five tests, or
+  # never returns from it.
+
+  @tag :tmp_dir
+  test "transcode rejects Bayer video with an odd height", %{tmp_dir: dir} do
+    # The scale filter cuts the picture into slices, and which heights leave
+    # a slice with one row depends on the number of CPUs. One and three rows
+    # always do.
+    transcode = fn height ->
+      raw = Path.join(dir, "#{height}.raw")
+      src = Path.join(dir, "#{height}.nut")
+      File.write!(raw, :binary.copy(<<65>>, 16 * height))
+      args = ~w(-v error -f rawvideo -pix_fmt bayer_bggr8 -s 16x#{height} -i #{raw} -c copy #{src})
+      {_, 0} = System.cmd("ffmpeg", args, env: %{})
+      Exmpeg.transcode({:memory, File.read!(src)}, Path.join(dir, "out.mp4"), video_codec: "mpeg4")
+    end
+
+    assert {:ok, _stats} = transcode.(16)
+    assert {:error, %Exmpeg.Error{reason: :unsupported}} = transcode.(1)
+    assert {:error, %Exmpeg.Error{reason: :unsupported}} = transcode.(3)
+  end
+
+  @tag :tmp_dir
+  test "transcode rejects XYZ video with undefined color primaries", %{tmp_dir: dir} do
+    src = Path.join(dir, "uyvy.mkv")
+    source = "color=s=96x32:d=0.2,format=uyvy422,setparams=color_primaries=smpte428"
+    {_, 0} = System.cmd("ffmpeg", ~w(-v error -f lavfi -i #{source} -c:v rawvideo #{src}), env: %{})
+
+    # FFmpeg writes no XYZ video to Matroska. 32 pixels of XYZ take as many
+    # bytes as 96 pixels of UYVY, so change the FourCC and the width.
+    xyz =
+      src
+      |> File.read!()
+      |> replace_once("UYVY", "XYZ$")
+      |> replace_once(<<0xB0, 0x81, 96>>, <<0xB0, 0x81, 32>>)
+
+    # Primaries 10 are SMPTE 428. The number 17 stands for nothing yet.
+    undefined = replace_once(xyz, <<0x55BB::16, 0x81, 10>>, <<0x55BB::16, 0x81, 17>>)
+
+    out = Path.join(dir, "out.mp4")
+    assert {:ok, _stats} = Exmpeg.transcode({:memory, xyz}, out, video_codec: "mpeg4")
+
+    assert {:error, %Exmpeg.Error{reason: :unsupported}} =
+             Exmpeg.transcode({:memory, undefined}, out, video_codec: "mpeg4")
+  end
+
+  @tag :tmp_dir
+  test "an FLV output takes a plain WAV and rejects audio without an FLV header", %{tmp_dir: dir} do
+    [stereo, surround] =
+      for channels <- [2, 6] do
+        path = Path.join(dir, "#{channels}.wav")
+
+        {_, 0} =
+          System.cmd("ffmpeg", ~w(-v error -f lavfi -i sine=duration=0.2:sample_rate=44100 -ac #{channels} #{path}),
+            env: %{}
+          )
+
+        File.read!(path)
+      end
+
+    # The format tag 0xF1AC says FLAC, but a WAV like this one lacks the
+    # stream info that a FLAC decoder needs.
+    flac = replace_once(stereo, <<16::32-little, 1::16-little>>, <<16::32-little, 0xF1AC::16-little>>)
+
+    out = Path.join(dir, "out.flv")
+
+    for op <- [&Exmpeg.remux/2, &Exmpeg.transcode/2, &Exmpeg.concat([&1], &2)] do
+      assert {:ok, _stats} = op.({:memory, stereo}, out)
+
+      for audio <- [surround, flac] do
+        assert {:error, %Exmpeg.Error{reason: :unsupported}} = op.({:memory, audio}, out)
+      end
+    end
+  end
+
+  @tag :tmp_dir
+  test "an MPEG-PS output leaves out packets without data", %{tmp_dir: dir} do
+    subtitles = "WEBVTT\n\n00:00.000 --> 00:01.000\n\n"
+
+    for op <- [&Exmpeg.remux/2, &Exmpeg.transcode/2, &Exmpeg.concat([&1], &2)] do
+      assert {:ok, %{packets_written: 0}} = op.({:memory, subtitles}, Path.join(dir, "out.mpg"))
+      # Other containers keep the empty cue.
+      assert {:ok, %{packets_written: 1}} = op.({:memory, subtitles}, Path.join(dir, "out.mkv"))
+    end
+  end
+
+  @tag :tmp_dir
+  test "concat joins MPEG-TS inputs into a WMV file", %{tmp_dir: dir} do
+    src = Path.join(dir, "in.ts")
+
+    {_, 0} =
+      System.cmd(
+        "ffmpeg",
+        ~w(-v error -f lavfi -i testsrc2=s=320x240:r=25:d=3 -f lavfi -i sine=duration=3
+           -c:v mpeg2video -b:v 800k -bf 2 -c:a mp2 #{src}),
+        env: %{}
+      )
+
+    out = Path.join(dir, "out.wmv")
+    assert {:ok, %{inputs_joined: 2}} = Exmpeg.concat([src, src], out)
+    assert {:ok, %MediaInfo{format: format}} = Exmpeg.probe(out)
+    assert_in_delta format.duration_s, 6.0, 0.3
+  end
+
   test "extract_audio writes a WAV with the requested rate and channel count", %{clip: clip} do
     out = Path.join(System.tmp_dir!(), "exmpeg_audio_#{System.unique_integer([:positive])}.wav")
     on_exit(fn -> File.rm(out) end)
@@ -2233,6 +2337,11 @@ defmodule Exmpeg.IntegrationTest do
   defp ffmpeg_bytes!(args) do
     {bytes, 0} = System.cmd("ffmpeg", ["-v", "error" | args], env: %{})
     bytes
+  end
+
+  defp replace_once(bytes, old, new) do
+    [before, rest] = :binary.split(bytes, old)
+    before <> new <> rest
   end
 
   # Setting byte_rate and block_align to 0 makes FFmpeg's WAV demuxer hand

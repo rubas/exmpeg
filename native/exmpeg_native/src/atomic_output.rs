@@ -37,8 +37,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rsmpeg::avformat::AVFormatContextOutput;
 use rsmpeg::avutil::AVDictionary;
 use rsmpeg::error::RsmpegError;
+use rsmpeg::ffi;
 
-use crate::errors::NativeError;
+use crate::errors::{AVERROR_EINVAL, NativeError};
+use crate::ffi_helpers;
 
 /// Run `body` against a unique `<final>.partial.<nonce>` path, then
 /// rename the resulting file onto `final_path`. On error the partial
@@ -101,7 +103,37 @@ pub(crate) fn to_cstring(path: &Path) -> Result<CString, NativeError> {
 /// RF64 past 4 GiB. By default it writes sizes that wrapped around and
 /// still reports success. Every other muxer ignores the option.
 pub(crate) fn write_header(output: &mut AVFormatContextOutput) -> Result<(), RsmpegError> {
+    if output.oformat().name() == c"flv" {
+        check_flv_audio(output)?;
+    }
     output.write_header(&mut Some(AVDictionary::new(c"rf64", c"auto", 0)))
+}
+
+/// Refuse the audio on which the FLV muxer ends the process instead of
+/// returning an error. FLV can say in its header that Opus and FLAC follow
+/// only with their extradata, and it names a channel layout other than mono
+/// and stereo only for a few codecs.
+fn check_flv_audio(output: &AVFormatContextOutput) -> Result<(), RsmpegError> {
+    for stream in output.streams() {
+        let codecpar = stream.codecpar();
+        if codecpar.codec_type != ffi::AVMEDIA_TYPE_AUDIO {
+            continue;
+        }
+        let fits = match codecpar.codec_id {
+            ffi::AV_CODEC_ID_OPUS | ffi::AV_CODEC_ID_FLAC => codecpar.extradata_size > 0,
+            ffi::AV_CODEC_ID_AAC
+            | ffi::AV_CODEC_ID_MP3
+            | ffi::AV_CODEC_ID_AC3
+            | ffi::AV_CODEC_ID_EAC3 => true,
+            _ => [ffi::AV_CHANNEL_LAYOUT_MONO, ffi::AV_CHANNEL_LAYOUT_STEREO]
+                .iter()
+                .any(|layout| ffi_helpers::channel_layouts_equal(&codecpar.ch_layout, layout)),
+        };
+        if !fits {
+            return Err(RsmpegError::AVError(AVERROR_EINVAL));
+        }
+    }
+    Ok(())
 }
 
 /// Removes the `.partial` file when dropped unless disarmed. This covers

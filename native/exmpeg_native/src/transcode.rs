@@ -15,7 +15,9 @@ use std::path::Path;
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef, AVPacket};
 use rsmpeg::avfilter::{AVFilter, AVFilterGraph, AVFilterInOut};
 use rsmpeg::avformat::{AVFormatContextOutput, AVStream, AVStreamRef};
-use rsmpeg::avutil::{AVAudioFifo, AVChannelLayout, AVFrame, av_inv_q, av_rescale_q, ra};
+use rsmpeg::avutil::{
+    AVAudioFifo, AVChannelLayout, AVFrame, AVPixFmtDescriptorRef, av_inv_q, av_rescale_q, ra,
+};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use rsmpeg::swresample::SwrContext;
@@ -25,12 +27,12 @@ use rustler::{Env, NifMap};
 use crate::atomic_output;
 use crate::cancel::CancelGuard;
 use crate::encode::send_frame;
-use crate::errors::NativeError;
+use crate::errors::{NativeError, classify_write_header_error};
 use crate::ffi_helpers;
 use crate::filter_io;
 use crate::input::start_in_tb;
 use crate::progress::ProgressEmitter;
-use crate::remux::{add_copy_stream, language_tag, should_drop};
+use crate::remux::{add_copy_stream, language_tag, should_drop, takes_packet};
 use crate::video::{pick_pix_fmt, resolve_target_size};
 
 #[derive(Default, NifMap)]
@@ -99,6 +101,9 @@ impl Muxer {
         tb: ffi::AVRational,
         out_idx: i32,
     ) -> Result<(), NativeError> {
+        if !takes_packet(&self.output, &packet) {
+            return Ok(());
+        }
         let shown = if packet.pts == ffi::AV_NOPTS_VALUE {
             packet.dts
         } else {
@@ -296,7 +301,7 @@ pub(crate) fn transcode<Q: AsRef<Path>>(
         ffi_helpers::set_format_metadata(&mut output, tags);
     }
 
-    atomic_output::write_header(&mut output)?;
+    atomic_output::write_header(&mut output).map_err(classify_write_header_error)?;
 
     let mut muxer = Muxer {
         output,
@@ -788,10 +793,41 @@ fn process_video_packet(
     Ok(())
 }
 
+/// Refuse the frames on which the scale filter of FFmpeg 9 ends the
+/// process instead of returning an error.
+fn check_scalable(frame: &AVFrame) -> Result<(), NativeError> {
+    let flags = AVPixFmtDescriptorRef::get(frame.format).map_or(0, |format| format.flags);
+    // The filter cuts the picture into slices of whole row pairs, and the
+    // Bayer converter asserts that no slice has a single row.
+    if flags & u64::from(ffi::AV_PIX_FMT_FLAG_BAYER) != 0 && frame.height % 2 != 0 {
+        return Err(
+            NativeError::new("unsupported", "Bayer video must have an even height")
+                .with_detail("height", frame.height.to_string()),
+        );
+    }
+    // The converter from XYZ looks up the primaries of the output, which
+    // are those of the input, and reads the entry without a check. The
+    // numbers between these two have none.
+    let primaries = frame.color_primaries;
+    if flags & u64::from(ffi::AV_PIX_FMT_FLAG_XYZ) != 0
+        && primaries > ffi::AVCOL_PRI_SMPTE432
+        && primaries < ffi::AVCOL_PRI_EBU3213
+    {
+        return Err(
+            NativeError::new("unsupported", "XYZ video has undefined color primaries")
+                .with_detail("color_primaries", primaries.to_string()),
+        );
+    }
+    Ok(())
+}
+
 fn push_video_frame_through_graph(
     graph: &VideoFilterGraph,
     frame: Option<AVFrame>,
 ) -> Result<(), NativeError> {
+    if let Some(frame) = &frame {
+        check_scalable(frame)?;
+    }
     let mut src = graph
         .graph
         .get_filter(c"in")
