@@ -303,7 +303,7 @@ defmodule Exmpeg.IntegrationTest do
     video =
       for {size, duration} <- [{"64x64", 0.1}, {"64x2048", 0.3}], into: "" do
         source = "testsrc2=s=#{size}:r=10:d=#{duration}"
-        ffmpeg_bytes!(~w(-f lavfi -i #{source} -c:v libx264 -f h264))
+        ffmpeg_bytes!(~w(-f lavfi -i #{source} -c:v libx264 -f h264 pipe:1))
       end
 
     for {name, opts, size} <- [{"own.png", [], 64}, {"wide.jpg", [width: 320], 320}] do
@@ -374,7 +374,7 @@ defmodule Exmpeg.IntegrationTest do
     # resampler, and the encoder reads each later frame as stereo too.
     audio =
       for {channels, header} <- [{2, 1}, {1, 0}], into: "" do
-        ffmpeg_bytes!(~w(-f lavfi -i sine=duration=0.5 -ac #{channels} -write_header #{header} -f flac))
+        ffmpeg_bytes!(~w(-f lavfi -i sine=duration=0.5 -ac #{channels} -write_header #{header} -f flac pipe:1))
       end
 
     out = Path.join(dir, "out.wav")
@@ -2231,7 +2231,7 @@ defmodule Exmpeg.IntegrationTest do
   end
 
   defp ffmpeg_bytes!(args) do
-    {bytes, 0} = System.cmd("ffmpeg", ~w(-v error) ++ args ++ ["pipe:1"], env: %{})
+    {bytes, 0} = System.cmd("ffmpeg", ["-v", "error" | args], env: %{})
     bytes
   end
 
