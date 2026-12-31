@@ -19,6 +19,7 @@ use rustler::{Env, NifMap};
 
 use crate::atomic_output;
 use crate::cancel::CancelGuard;
+use crate::encode::send_frame;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::progress::ProgressEmitter;
@@ -208,7 +209,7 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
                     false,
                 )?;
             } else {
-                encode_pcm_frame(
+                encode_frame(
                     frame,
                     &mut samples_written,
                     &mut packets_written,
@@ -271,7 +272,7 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
                 false,
             )?;
         } else {
-            encode_pcm_frame(
+            encode_frame(
                 frame,
                 &mut samples_written,
                 &mut packets_written,
@@ -326,7 +327,7 @@ pub(crate) fn extract_audio<Q: AsRef<Path>>(
         )?;
     }
 
-    encoder.send_frame(None)?;
+    send_frame(&mut encoder, None)?;
     write_drained_packets(&mut encoder, &mut output, out_tb, &mut packets_written)?;
 
     output.write_trailer()?;
@@ -396,21 +397,21 @@ fn drain_fifo(
             return Ok(());
         };
 
-        let mut frame = crate::audio::read_fifo_frame(fifo, take, fmt, sample_rate, layout)?;
-        // Monotonic PTS in encoder time_base (1 / sample_rate). Some
-        // muxers (WAV) print a warning otherwise.
-        frame.set_pts(*samples_written as i64);
-        *samples_written += take as u64;
-
-        encoder.send_frame(Some(&frame))?;
-        write_drained_packets(encoder, output, out_tb, packets_written)?;
+        let frame = crate::audio::read_fifo_frame(fifo, take, fmt, sample_rate, layout)?;
+        encode_frame(
+            frame,
+            samples_written,
+            packets_written,
+            encoder,
+            output,
+            out_tb,
+        )?;
     }
 }
 
-/// Encode a decoded frame straight through (the passthrough path), with
-/// a monotonically-increasing pts in the encoder time_base (1 / rate),
-/// mirroring what `drain_fifo` does on the conversion path.
-fn encode_pcm_frame(
+/// Encode one frame with a monotonically increasing pts in the encoder
+/// time_base (1 / rate). Some muxers (WAV) print a warning otherwise.
+fn encode_frame(
     mut frame: AVFrame,
     samples_written: &mut u64,
     packets_written: &mut u64,
@@ -420,7 +421,7 @@ fn encode_pcm_frame(
 ) -> Result<(), NativeError> {
     frame.set_pts(*samples_written as i64);
     *samples_written += u64::try_from(frame.nb_samples).unwrap_or(0);
-    encoder.send_frame(Some(&frame))?;
+    send_frame(encoder, Some(&frame))?;
     write_drained_packets(encoder, output, out_tb, packets_written)?;
     Ok(())
 }
