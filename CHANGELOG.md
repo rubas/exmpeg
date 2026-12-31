@@ -2,13 +2,22 @@
 
 ## Unreleased
 
+### Security
+
+- `extract_frame/3` and `extract_audio/3` handle an input whose picture
+  size, sample rate or channel count changes on the way. Before, they read
+  the changed frame in the old format, past the end of its memory. The
+  output could then hold other data of the BEAM, or the BEAM crashed.
+  `extract_frame/3` now writes the frame at its own size, and
+  `extract_audio/3` returns
+  `{:error, %Exmpeg.Error{reason: :unsupported}}`.
+
 ### Changed
 
 - `transcode/3` without `:fps` leaves a gap in the video as a gap, as the
   `ffmpeg` CLI does for MP4 and Matroska. Before, it filled each gap with
-  copies of the last frame, so a file of a few hundred bytes with years
-  between two frames kept the call busy and filled the disk. Pass `:fps`
-  for an output with a constant rate.
+  copies of the last frame, so a small file with a long gap kept the call
+  busy and filled the disk. Pass `:fps` for an output with a constant rate.
 
 ### Fixed
 
