@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 
+use rsmpeg::error::RsmpegError;
+use rsmpeg::ffi;
 use rustler::NifMap;
 
 /// Structured error returned to Elixir as a `NifMap`.
@@ -46,7 +48,12 @@ impl From<rsmpeg::error::RsmpegError> for NativeError {
         // so we stay forward-compatible across minor rsmpeg releases that
         // add or rename variant payloads. The Display impl carries the
         // human-readable message.
-        let kind = classify_rsmpeg_error(&err);
+        let kind = match err {
+            // The resampler refuses a frame whose format differs from the
+            // first one.
+            RsmpegError::AVError(ffi::AVERROR_INPUT_CHANGED) => "unsupported",
+            _ => classify_rsmpeg_error(&err),
+        };
         NativeError::new(kind, format!("{err}"))
     }
 }

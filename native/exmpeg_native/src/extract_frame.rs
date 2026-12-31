@@ -17,6 +17,7 @@ use rustler::{Env, NifMap};
 
 use crate::atomic_output;
 use crate::cancel::CancelGuard;
+use crate::encode::send_frame;
 use crate::errors::NativeError;
 use crate::input::start_in_tb;
 use crate::video::{pick_pix_fmt, resolve_target_size};
@@ -102,23 +103,18 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
             .with_detail("codec_id", format!("{encoder_codec_id:?}"))
     })?;
 
+    // Read the size and format from the frame, never from the decoder. With
+    // a reorder delay the decoder already has those of a later sequence.
     let (target_w, target_h) =
-        resolve_target_size(decoder.width, decoder.height, opts.width, opts.height);
-    let encoder_pix_fmt = pick_pix_fmt(&encoder_codec, decoder.pix_fmt);
+        resolve_target_size(frame.width, frame.height, opts.width, opts.height);
+    let encoder_pix_fmt = pick_pix_fmt(&encoder_codec, frame.format);
+    let sar = output_sar(stream_sar, &frame, target_w, target_h);
 
     // Capture the source pts before transferring ownership into
     // `scale_frame` — the returned frame preserves it, but reporting it
     // back to the caller is clearer when we just remember the value.
     let source_pts = frame.pts;
-    let scaled_frame = scale_frame(
-        frame,
-        decoder.pix_fmt,
-        decoder.width,
-        decoder.height,
-        encoder_pix_fmt,
-        target_w,
-        target_h,
-    )?;
+    let scaled_frame = scale_frame(frame, encoder_pix_fmt, target_w, target_h)?;
 
     let mut encoder = AVCodecContext::new(&encoder_codec);
     encoder.set_width(target_w);
@@ -131,7 +127,7 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
     // matches what the `ffmpeg` CLI does by default for image output.
     encoder.set_strict_std_compliance(ffi::FF_COMPLIANCE_UNOFFICIAL);
     // Keep the source display aspect ratio in the JFIF density or PNG pHYs.
-    encoder.set_sample_aspect_ratio(output_sar(stream_sar, &decoder, target_w, target_h));
+    encoder.set_sample_aspect_ratio(sar);
     encoder.open(None)?;
 
     let mut output = AVFormatContextOutput::create(&out_url)?;
@@ -152,7 +148,7 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
 
     // The `None` flushes the encoder.
     for frame in [Some(&scaled_frame), None] {
-        encoder.send_frame(frame)?;
+        send_frame(&mut encoder, frame)?;
         loop {
             match encoder.receive_packet() {
                 Ok(mut packet) => {
@@ -195,18 +191,18 @@ pub(crate) fn extract_frame<Q: AsRef<Path>>(
 /// ratio stays. An unknown SAR (0/1) stays unknown.
 fn output_sar(
     stream_sar: ffi::AVRational,
-    decoder: &AVCodecContext,
+    frame: &AVFrame,
     target_w: i32,
     target_h: i32,
 ) -> ffi::AVRational {
     let src_sar = if stream_sar.num > 0 {
         stream_sar
     } else {
-        decoder.sample_aspect_ratio
+        frame.sample_aspect_ratio
     };
     av_mul_q(
-        av_mul_q(src_sar, ra(decoder.width, target_w)),
-        ra(target_h, decoder.height),
+        av_mul_q(src_sar, ra(frame.width, target_w)),
+        ra(target_h, frame.height),
     )
 }
 
@@ -379,12 +375,8 @@ fn pick_image_codec(output_path: &Path) -> Result<ffi::AVCodecID, NativeError> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scale_frame(
     src: AVFrame,
-    src_pix_fmt: i32,
-    src_w: i32,
-    src_h: i32,
     dst_pix_fmt: i32,
     dst_w: i32,
     dst_h: i32,
@@ -392,14 +384,14 @@ fn scale_frame(
     // No conversion needed: the decoded frame already matches the
     // encoder's pix_fmt and target dimensions. We own the frame here,
     // so handing it on saves an allocation and avoids needing a copy.
-    if src_pix_fmt == dst_pix_fmt && src_w == dst_w && src_h == dst_h {
+    if (src.format, src.width, src.height) == (dst_pix_fmt, dst_w, dst_h) {
         return Ok(src);
     }
 
     let mut sws = SwsContext::get_context(
-        src_w,
-        src_h,
-        src_pix_fmt,
+        src.width,
+        src.height,
+        src.format,
         dst_w,
         dst_h,
         dst_pix_fmt,
@@ -416,7 +408,7 @@ fn scale_frame(
     dst.set_format(dst_pix_fmt);
     dst.alloc_buffer()?;
 
-    sws.scale_frame(&src, 0, src_h, &mut dst)?;
+    sws.scale_frame(&src, 0, src.height, &mut dst)?;
     dst.set_pts(src.pts);
     Ok(dst)
 }

@@ -4,6 +4,13 @@
 
 ### Security
 
+- `extract_frame/3` and `extract_audio/3` handle an input whose picture
+  size, sample rate or channel count changes on the way. Before, they read
+  the changed frame in the old format, past the end of its memory. The
+  output could then hold other data of the BEAM, or the BEAM crashed.
+  `extract_frame/3` now writes the frame at its own size, and
+  `extract_audio/3` returns
+  `{:error, %Exmpeg.Error{reason: :unsupported}}`.
 - FFmpeg ends the process on some inputs instead of returning an error,
   and the BEAM ends with it. exmpeg now returns
   `{:error, %Exmpeg.Error{reason: :unsupported}}` before that happens for
