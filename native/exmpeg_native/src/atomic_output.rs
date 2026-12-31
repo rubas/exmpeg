@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rsmpeg::avformat::AVFormatContextOutput;
-use rsmpeg::avutil::{AVChannelLayout, AVDictionary};
+use rsmpeg::avutil::AVDictionary;
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
@@ -125,10 +125,9 @@ fn check_flv_audio(output: &AVFormatContextOutput) -> Result<(), RsmpegError> {
             | ffi::AV_CODEC_ID_MP3
             | ffi::AV_CODEC_ID_AC3
             | ffi::AV_CODEC_ID_EAC3 => true,
-            _ => [1, 2].into_iter().any(|channels| {
-                let layout = AVChannelLayout::from_nb_channels(channels);
-                ffi_helpers::channel_layouts_equal(&codecpar.ch_layout, &layout)
-            }),
+            _ => [ffi::AV_CHANNEL_LAYOUT_MONO, ffi::AV_CHANNEL_LAYOUT_STEREO]
+                .iter()
+                .any(|layout| ffi_helpers::channel_layouts_equal(&codecpar.ch_layout, layout)),
         };
         if !fits {
             return Err(RsmpegError::AVError(AVERROR_EINVAL));

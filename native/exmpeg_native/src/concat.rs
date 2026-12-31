@@ -272,6 +272,10 @@ fn process_input(
     // Where each stream's next packet decodes in this input. None before
     // its first packet.
     let mut next_dts: Vec<Option<NextDts>> = vec![None; out_time_bases.len()];
+    // The ASF muxer ends the process on a packet that decodes before an
+    // earlier one, also one of another stream, and MPEG-TS and MPEG-PS
+    // inputs hold such packets.
+    let interleave = output.oformat().name() == c"asf";
     // How far past the last dts of a stream the next one must be. The
     // muxer takes an equal dts in a subtitle or data stream, and in every
     // stream of a muxer that allows it, such as Matroska.
@@ -373,12 +377,8 @@ fn process_input(
         // flushed AFTER we begin adjusting offsets for input N+1, which
         // surfaces as non-monotonic dts. Each input is already correctly
         // interleaved by the demuxer, so handing packets to the muxer in
-        // arrival order produces a valid output.
-        //
-        // The ASF muxer is the exception. It ends the process on a packet
-        // that decodes before an earlier one, also one of another stream,
-        // and MPEG-TS and MPEG-PS inputs hold such packets.
-        if output.oformat().name() == c"asf" {
+        // arrival order produces a valid output, except for ASF.
+        if interleave {
             output.interleaved_write_frame(&mut packet)?;
         } else {
             output.write_frame(&mut packet)?;
