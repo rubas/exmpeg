@@ -295,6 +295,24 @@ defmodule Exmpeg.IntegrationTest do
     assert video_aspect(png) == {"360x360", "16:9", "16:9"}
   end
 
+  @tag :tmp_dir
+  test "extract_frame reads a frame at its own size when the video changes size after it", %{tmp_dir: dir} do
+    # With a reorder delay the first frame comes out once the decoder has
+    # read the header of the second sequence, so the size of the decoder
+    # is no longer the size of the frame.
+    video =
+      for {size, duration} <- [{"64x64", 0.1}, {"64x2048", 0.3}], into: "" do
+        source = "testsrc2=s=#{size}:r=10:d=#{duration}"
+        ffmpeg_bytes!(~w(-f lavfi -i #{source} -c:v libx264 -f h264 pipe:1))
+      end
+
+    for {name, opts, size} <- [{"own.png", [], 64}, {"wide.jpg", [width: 320], 320}] do
+      out = Path.join(dir, name)
+      assert {:ok, %{width: ^size, height: ^size}} = Exmpeg.extract_frame({:memory, video}, out, opts)
+      assert {:ok, %MediaInfo{streams: [%Stream{video: %{width: ^size, height: ^size}}]}} = Exmpeg.probe(out)
+    end
+  end
+
   test "extract_audio writes a WAV with the requested rate and channel count", %{clip: clip} do
     out = Path.join(System.tmp_dir!(), "exmpeg_audio_#{System.unique_integer([:positive])}.wav")
     on_exit(fn -> File.rm(out) end)
@@ -347,6 +365,24 @@ defmodule Exmpeg.IntegrationTest do
     assert {:ok, %MediaInfo{format: format, streams: [audio]}} = Exmpeg.probe(out)
     assert_in_delta format.duration_s, 2.0, 0.1
     assert %Stream{codec: "pcm_s16le", audio: %{sample_rate: 44_100, channels: 2}} = audio
+  end
+
+  @tag :tmp_dir
+  test "extract_audio rejects a stream whose channel count changes on the way", %{tmp_dir: dir} do
+    # FLAC allows a new channel count in every frame. At the rate of the
+    # input, the first frames go to the encoder of the WAV without a
+    # resampler, and the encoder reads each later frame as stereo too.
+    audio =
+      for {channels, header} <- [{2, 1}, {1, 0}], into: "" do
+        ffmpeg_bytes!(~w(-f lavfi -i sine=duration=0.5 -ac #{channels} -write_header #{header} -f flac pipe:1))
+      end
+
+    out = Path.join(dir, "out.wav")
+
+    for opts <- [[], [sample_rate: 16_000]] do
+      assert {:error, %Exmpeg.Error{reason: :unsupported}} = Exmpeg.extract_audio({:memory, audio}, out, opts)
+      refute File.exists?(out)
+    end
   end
 
   test "concat joins three copies into a 6 s output", %{clip: clip} do
@@ -2192,6 +2228,11 @@ defmodule Exmpeg.IntegrationTest do
     Process.exit(pid, :kill)
 
     assert eventually(fn -> partials_for(out) == [] and not File.exists?(out) end, 2_000)
+  end
+
+  defp ffmpeg_bytes!(args) do
+    {bytes, 0} = System.cmd("ffmpeg", ["-v", "error" | args], env: %{})
+    bytes
   end
 
   # Setting byte_rate and block_align to 0 makes FFmpeg's WAV demuxer hand

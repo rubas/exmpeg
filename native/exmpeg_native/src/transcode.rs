@@ -24,6 +24,7 @@ use rustler::{Env, NifMap};
 
 use crate::atomic_output;
 use crate::cancel::CancelGuard;
+use crate::encode::send_frame;
 use crate::errors::NativeError;
 use crate::ffi_helpers;
 use crate::filter_io;
@@ -781,7 +782,7 @@ fn process_video_packet(
         // there, then flush the encoder.
         push_video_frame_through_graph(graph, None)?;
         drain_filter_and_encode(graph, encoder, muxer, *out_idx, last_out_pts, cancel)?;
-        encoder.send_frame(None)?;
+        send_frame(encoder, None)?;
         write_drained_packets(encoder, muxer, *out_idx)?;
     }
     Ok(())
@@ -835,21 +836,6 @@ fn drain_filter_and_encode(
         }
         *last_out_pts = filtered.pts;
 
-        // A filter can change the frame size mid-stream, such as `scale`
-        // with `eval=frame`. Encoders read the frame at the size they were
-        // opened with, and FFmpeg before 9.0.3 does not reject a frame of
-        // another size.
-        if (filtered.width, filtered.height, filtered.format)
-            != (encoder.width, encoder.height, encoder.pix_fmt)
-        {
-            return Err(NativeError::new(
-                "unsupported",
-                "video frames change size or pixel format mid-stream",
-            )
-            .with_detail("frame", format!("{}x{}", filtered.width, filtered.height))
-            .with_detail("encoder", format!("{}x{}", encoder.width, encoder.height)));
-        }
-
         // An encoder can leave the packet duration unset, so take the end
         // from the frame. A filter can drop the frame's duration too.
         let duration = if filtered.duration > 0 {
@@ -859,7 +845,7 @@ fn drain_filter_and_encode(
         };
         muxer.extend_to(filtered.pts + duration, encoder.time_base);
 
-        encoder.send_frame(Some(&filtered))?;
+        send_frame(encoder, Some(&filtered))?;
         write_drained_packets(encoder, muxer, out_idx)?;
     }
 }
@@ -965,7 +951,7 @@ fn process_audio_packet(
             *out_idx,
             true,
         )?;
-        encoder.send_frame(None)?;
+        send_frame(encoder, None)?;
         write_drained_packets(encoder, muxer, *out_idx)?;
     }
     Ok(())
@@ -1011,7 +997,7 @@ fn encode_audio_frame(
 ) -> Result<(), NativeError> {
     frame.set_pts(*samples_written);
     *samples_written += i64::from(frame.nb_samples);
-    encoder.send_frame(Some(&frame))?;
+    send_frame(encoder, Some(&frame))?;
     write_drained_packets(encoder, muxer, out_idx)
 }
 
