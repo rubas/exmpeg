@@ -481,9 +481,11 @@ defmodule Exmpeg do
   - `:fps` - target frame rate as `{num, den}`, which gives the output a
     constant rate and makes FFmpeg fill any gap in the input with copies
     of the last frame, however long the gap is. A tiny file can claim a
-    gap of years, so check `duration_s` from `probe/1` on an upload
-    before passing `:fps`. Without `:fps`, each frame keeps its own time
-    and a gap stays a gap.
+    gap of years, so for an upload run the call in a process with a time
+    limit, such as a `Task` you shut down. Once that process exits, exmpeg
+    stops the work and removes the partial output, as the "Errors and
+    cancellation" section of the README says. Without `:fps`, each frame
+    keeps its own time and a gap stays a gap.
   - `:video_filter` - an FFmpeg filter chain such as `"crop=iw:ih-8:0:4"`.
     It replaces `:width`, `:height`, and `:fps`. The output keeps the
     timestamps the chain produces; a frame whose timestamp does not
